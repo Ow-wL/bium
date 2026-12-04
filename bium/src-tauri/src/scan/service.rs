@@ -1,0 +1,411 @@
+//! 백그라운드 스캔 관리(F-SCAN-2). 한 번에 스캔 하나만 돌리고, 마지막 결과 하나만 메모리에 둔다.
+//!
+//! Tauri에 의존하지 않는다. 화면으로 보내는 일은 `send` 클로저로 받아서,
+//! 실제 앱에서는 Tauri Channel로, 테스트에서는 Vec에 모으는 식으로 바꿔 끼운다.
+
+use super::{ScanError, ScanTree, scan};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// 스캔마다 새로 붙는 번호. 화면과 주고받는 모든 요청·이벤트에 붙여,
+/// 이전 스캔의 이벤트나 항목 ID가 새 스캔에 섞이지 않게 한다.
+pub type ScanId = u64;
+
+/// 화면으로 보내는 스캔 이벤트. JSON 모양: `{ "event": "progress", "data": { "scanId": 1, ... } }`
+#[derive(Debug, Clone, Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "event",
+    content = "data"
+)]
+pub enum ScanEvent {
+    Progress {
+        scan_id: ScanId,
+        files_scanned: u64,
+        /// 표시용 문자열. 화면은 이 경로로 어떤 작업도 요청하지 않는다.
+        current_dir: String,
+    },
+    Finished {
+        scan_id: ScanId,
+        summary: ScanSummary,
+    },
+    Failed {
+        scan_id: ScanId,
+        error: ErrorInfo,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanSummary {
+    pub root_path: String,
+    pub total_size: u64,
+    pub file_count: u64,
+    pub skipped_count: usize,
+    pub cancelled: bool,
+    pub partial: bool,
+}
+
+impl ScanSummary {
+    fn of(tree: &ScanTree) -> Self {
+        Self {
+            root_path: tree.root_path.to_string_lossy().into_owned(),
+            total_size: tree.root().size,
+            file_count: tree.root().file_count,
+            skipped_count: tree.skipped.len(),
+            cancelled: tree.cancelled,
+            partial: tree.is_partial(),
+        }
+    }
+}
+
+/// 화면에 보내는 오류. 문장 대신 종류(kind)만 보내고 번역은 화면에서 한다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ErrorInfo {
+    pub kind: &'static str,
+    /// Windows 오류 코드(있을 때만).
+    pub code: Option<i32>,
+}
+
+impl From<&ScanError> for ErrorInfo {
+    fn from(err: &ScanError) -> Self {
+        let (kind, code) = match err {
+            ScanError::Cancelled => ("cancelled", None),
+            ScanError::NotFound => ("notFound", None),
+            ScanError::NotADirectory => ("notADirectory", None),
+            ScanError::RootIsLink => ("rootIsLink", None),
+            ScanError::RootIsCloudOnly => ("rootIsCloudOnly", None),
+            ScanError::AccessDenied => ("accessDenied", None),
+            ScanError::Other(code) => ("other", *code),
+        };
+        Self { kind, code }
+    }
+}
+
+/// 스캔을 시작하지 못한 이유. JSON 모양: `{ "kind": "alreadyRunning" }`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum StartError {
+    /// 이미 스캔 중이다. 먼저 취소하고 끝난 뒤에 다시 시작해야 한다.
+    AlreadyRunning,
+    /// 작업 스레드를 만들지 못했다.
+    SpawnFailed,
+}
+
+/// 화면이 새로고침된 뒤 현재 상태를 다시 알아낼 때 쓴다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanStatus {
+    pub running_scan_id: Option<ScanId>,
+    pub last_scan_id: Option<ScanId>,
+    pub last_summary: Option<ScanSummary>,
+}
+
+/// 스캔 시작이 허락됐을 때 받는 것. 작업 스레드로 옮겨 간다.
+#[derive(Debug)]
+pub struct Reservation {
+    pub scan_id: ScanId,
+    pub cancel: Arc<AtomicBool>,
+}
+
+struct Running {
+    scan_id: ScanId,
+    cancel: Arc<AtomicBool>,
+}
+
+struct Completed {
+    scan_id: ScanId,
+    /// 8단계 목록 조회에서 쓴다.
+    #[allow(dead_code)]
+    tree: ScanTree,
+    summary: ScanSummary,
+}
+
+#[derive(Default)]
+struct Inner {
+    next_scan_id: ScanId,
+    running: Option<Running>,
+    last: Option<Completed>,
+}
+
+/// Tauri의 managed state로 등록되는 스캔 관리자.
+/// 여러 명령(시작, 취소, 상태)이 동시에 부를 수 있으므로 상태를 `Mutex`로 감싼다.
+#[derive(Default)]
+pub struct ScanService {
+    inner: Mutex<Inner>,
+}
+
+impl ScanService {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        // 다른 스레드가 잠금을 쥔 채 패닉했어도 상태 자체는 단순 값이라 계속 쓸 수 있다.
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 스캔 하나를 예약한다. 확인·번호 발급·등록을 잠금 한 번 안에서 해서
+    /// 두 요청이 동시에 와도 하나만 통과한다.
+    pub fn reserve(&self) -> Result<Reservation, StartError> {
+        let mut inner = self.lock();
+        if inner.running.is_some() {
+            return Err(StartError::AlreadyRunning);
+        }
+        inner.next_scan_id += 1;
+        let scan_id = inner.next_scan_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        inner.running = Some(Running {
+            scan_id,
+            cancel: Arc::clone(&cancel),
+        });
+        Ok(Reservation { scan_id, cancel })
+    }
+
+    /// 스레드를 만들지 못했을 때 예약을 되돌린다. 안 그러면 계속 "이미 스캔 중"이 된다.
+    pub fn release(&self, scan_id: ScanId) {
+        let mut inner = self.lock();
+        if inner.running.as_ref().is_some_and(|r| r.scan_id == scan_id) {
+            inner.running = None;
+        }
+    }
+
+    /// 실행 중인 스캔의 번호가 맞을 때만 취소 신호를 켠다. 실제로 멈추는 것은 조금 뒤다.
+    pub fn cancel(&self, scan_id: ScanId) -> bool {
+        let inner = self.lock();
+        match &inner.running {
+            Some(running) if running.scan_id == scan_id => {
+                running.cancel.store(true, Ordering::Relaxed);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn status(&self) -> ScanStatus {
+        let inner = self.lock();
+        ScanStatus {
+            running_scan_id: inner.running.as_ref().map(|r| r.scan_id),
+            last_scan_id: inner.last.as_ref().map(|c| c.scan_id),
+            last_summary: inner.last.as_ref().map(|c| c.summary.clone()),
+        }
+    }
+
+    /// 이전 결과를 꺼낸다. 호출한 쪽이 잠금 밖에서 버리게 해서,
+    /// 큰 트리를 해제하는 동안 다른 명령이 기다리지 않게 한다.
+    fn take_last(&self) -> Option<Completed> {
+        self.lock().last.take()
+    }
+
+    /// 스캔이 끝나면 상태에 반영하고, 화면에 보낼 마지막 이벤트를 돌려준다.
+    /// 이 스캔이 이미 현재 스캔이 아니면 아무것도 바꾸지 않고 `None`.
+    fn complete(&self, scan_id: ScanId, result: Result<ScanTree, ScanError>) -> Option<ScanEvent> {
+        let mut inner = self.lock();
+        if !inner.running.as_ref().is_some_and(|r| r.scan_id == scan_id) {
+            return None;
+        }
+        inner.running = None;
+        // 결과를 먼저 저장하고 나서 이벤트를 보낸다. 화면이 "끝남"을 받고 바로 조회해도 결과가 있다.
+        Some(match result {
+            Ok(tree) => {
+                let summary = ScanSummary::of(&tree);
+                inner.last = Some(Completed {
+                    scan_id,
+                    tree,
+                    summary: summary.clone(),
+                });
+                ScanEvent::Finished { scan_id, summary }
+            }
+            Err(err) => ScanEvent::Failed {
+                scan_id,
+                error: ErrorInfo::from(&err),
+            },
+        })
+    }
+}
+
+/// 작업 스레드에서 실행하는 본체. 스캔을 돌리고 진행·완료를 `send`로 보낸다.
+///
+/// `send`가 실패해도(화면이 새로고침되어 받을 곳이 없음) 스캔은 계속하고 결과를 저장한다.
+/// 화면은 다시 뜰 때 `status()`로 상태를 되찾는다.
+pub fn run_worker(
+    service: &ScanService,
+    reservation: Reservation,
+    root: PathBuf,
+    send: impl Fn(ScanEvent),
+) {
+    let scan_id = reservation.scan_id;
+    // 예상치 못한 패닉(개발 모드)이 나도 "스캔 중" 상태가 영원히 남지 않게 한다.
+    let mut guard = ReleaseOnDrop {
+        service,
+        scan_id,
+        armed: true,
+    };
+
+    // 새 트리를 만들기 전에 이전 트리를 버린다. 100만 항목 트리 두 개가 동시에 메모리에 있지 않게.
+    drop(service.take_last());
+
+    let result = scan(&root, &reservation.cancel, |progress| {
+        send(ScanEvent::Progress {
+            scan_id,
+            files_scanned: progress.files_scanned,
+            current_dir: progress.current_dir.to_string_lossy().into_owned(),
+        });
+    });
+
+    let final_event = service.complete(scan_id, result);
+    guard.armed = false;
+    // 잠금을 푼 뒤에 보낸다.
+    if let Some(event) = final_event {
+        send(event);
+    }
+}
+
+struct ReleaseOnDrop<'a> {
+    service: &'a ScanService,
+    scan_id: ScanId,
+    armed: bool,
+}
+
+impl Drop for ReleaseOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.service.release(self.scan_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    /// 작업 스레드 없이 `run_worker`를 직접 돌리고 보낸 이벤트를 모은다.
+    fn run_and_collect(service: &ScanService, root: &std::path::Path) -> Vec<ScanEvent> {
+        let reservation = service.reserve().unwrap();
+        let events = Mutex::new(Vec::new());
+        run_worker(service, reservation, root.to_path_buf(), |event| {
+            events.lock().unwrap().push(event);
+        });
+        events.into_inner().unwrap()
+    }
+
+    #[test]
+    fn only_one_scan_can_run() {
+        let service = ScanService::default();
+        let first = service.reserve().unwrap();
+        assert_eq!(service.reserve().unwrap_err(), StartError::AlreadyRunning);
+        assert_eq!(service.status().running_scan_id, Some(first.scan_id));
+    }
+
+    #[test]
+    fn release_after_spawn_failure_allows_restart() {
+        let service = ScanService::default();
+        let first = service.reserve().unwrap();
+        service.release(first.scan_id);
+        let second = service.reserve().unwrap();
+        assert_ne!(
+            first.scan_id, second.scan_id,
+            "스캔 번호는 다시 쓰지 않는다"
+        );
+    }
+
+    #[test]
+    fn cancel_ignores_other_scan_ids() {
+        let service = ScanService::default();
+        let running = service.reserve().unwrap();
+        assert!(!service.cancel(running.scan_id + 1));
+        assert!(!running.cancel.load(Ordering::Relaxed));
+        assert!(service.cancel(running.scan_id));
+        assert!(running.cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn stale_completion_changes_nothing() {
+        let service = ScanService::default();
+        let old = service.reserve().unwrap();
+        service.release(old.scan_id);
+        let current = service.reserve().unwrap();
+
+        let tmp = TempDir::new().unwrap();
+        let tree = scan(tmp.path(), &AtomicBool::new(false), |_| {}).unwrap();
+        assert!(service.complete(old.scan_id, Ok(tree)).is_none());
+
+        let status = service.status();
+        assert_eq!(status.running_scan_id, Some(current.scan_id));
+        assert_eq!(status.last_scan_id, None);
+    }
+
+    #[test]
+    fn worker_stores_result_then_sends_finished() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("a.bin"), [0u8; 12]).unwrap();
+        let service = ScanService::default();
+
+        let events = run_and_collect(&service, tmp.path());
+
+        let Some(ScanEvent::Finished { scan_id, summary }) = events.last() else {
+            panic!("마지막 이벤트는 Finished여야 한다: {events:?}");
+        };
+        assert_eq!(summary.total_size, 12);
+        assert_eq!(summary.file_count, 1);
+        assert!(!summary.partial);
+
+        let status = service.status();
+        assert_eq!(
+            status.running_scan_id, None,
+            "끝나면 다시 시작할 수 있어야 한다"
+        );
+        assert_eq!(status.last_scan_id, Some(*scan_id));
+        assert_eq!(status.last_summary.as_ref(), Some(summary));
+    }
+
+    #[test]
+    fn failed_scan_keeps_no_result_and_allows_restart() {
+        let tmp = TempDir::new().unwrap();
+        let service = ScanService::default();
+
+        let events = run_and_collect(&service, &tmp.path().join("missing"));
+
+        let Some(ScanEvent::Failed { error, .. }) = events.last() else {
+            panic!("Failed 이벤트가 와야 한다: {events:?}");
+        };
+        assert_eq!(error.kind, "notFound");
+        assert_eq!(service.status().running_scan_id, None);
+        assert!(service.reserve().is_ok());
+    }
+
+    #[test]
+    fn new_scan_drops_previous_result() {
+        let tmp = TempDir::new().unwrap();
+        let service = ScanService::default();
+        run_and_collect(&service, tmp.path());
+        assert!(service.status().last_scan_id.is_some());
+
+        // 두 번째 스캔이 실패하면 이전 결과도 남지 않는다(시작할 때 이미 버렸으므로).
+        run_and_collect(&service, &tmp.path().join("missing"));
+        assert_eq!(service.status().last_scan_id, None);
+    }
+
+    #[test]
+    fn events_serialize_in_the_shape_the_screen_expects() {
+        let event = ScanEvent::Progress {
+            scan_id: 3,
+            files_scanned: 10,
+            current_dir: r"C:\x".into(),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "event": "progress",
+                "data": { "scanId": 3, "filesScanned": 10, "currentDir": r"C:\x" }
+            })
+        );
+        let err = serde_json::to_value(StartError::AlreadyRunning).unwrap();
+        assert_eq!(err, serde_json::json!({ "kind": "alreadyRunning" }));
+    }
+}

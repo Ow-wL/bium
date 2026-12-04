@@ -1,6 +1,10 @@
-// 7단계(백그라운드 스캔, Tauri 명령)에서 연결하기 전까지는 테스트에서만 쓰인다.
+mod commands;
+// 목록 조회(8단계)를 붙이기 전까지 일부 함수는 테스트에서만 쓰인다.
 #[allow(dead_code)]
 mod scan;
+
+use scan::service::ScanService;
+use std::sync::Arc;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -9,6 +13,15 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         // 화면이 Windows 표시 언어를 읽는 데 쓴다(F-COM-1).
         .plugin(tauri_plugin_os::init())
+        // 스캔할 폴더 선택 창(F-SCAN-1).
+        .plugin(tauri_plugin_dialog::init())
+        // 명령들이 함께 쓰는 스캔 관리자. 작업 스레드로 넘기기 위해 Arc로 감싼다.
+        .manage(Arc::new(ScanService::default()))
+        .invoke_handler(tauri::generate_handler![
+            commands::start_scan,
+            commands::cancel_scan,
+            commands::get_scan_status,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

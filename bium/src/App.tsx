@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { LanguageSelect } from "./components/LanguageSelect";
+import { ScanPanel } from "./features/scan/ScanPanel";
 import "./App.css";
 
 function App() {
@@ -14,7 +15,7 @@ function App() {
 
       <main className="app-main">
         <p className="tagline">{t("app.tagline")}</p>
-        <p className="placeholder">{t("home.comingSoon")}</p>
+        <ScanPanel />
       </main>
     </div>
   );

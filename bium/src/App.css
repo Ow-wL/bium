@@ -75,7 +75,62 @@ body {
   font-size: 1.1rem;
 }
 
-.placeholder {
-  margin: 0;
+.muted {
   color: var(--color-text-muted);
+}
+
+.path {
+  overflow-wrap: anywhere;
+}
+
+.scan-panel button {
+  font: inherit;
+  color: var(--color-text);
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+
+.scan-panel button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.scan-actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.scan-running p,
+.scan-summary p {
+  margin: 4px 0;
+}
+
+.scan-summary h2 {
+  margin: 0 0 4px;
+  font-size: 1.1rem;
+}
+
+.scan-summary dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 12px 0;
+}
+
+.scan-summary dt {
+  color: var(--color-text-muted);
+}
+
+.scan-summary dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.notice {
+  border-left: 3px solid #d39e00;
+  padding: 4px 10px;
 }
