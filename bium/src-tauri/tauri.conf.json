@@ -12,9 +12,9 @@
   "app": {
     "windows": [
       {
-        "title": "bium",
-        "width": 800,
-        "height": 600
+        "title": "Bium",
+        "width": 1024,
+        "height": 720
       }
     ],
     "security": {
