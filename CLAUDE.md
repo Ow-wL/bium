@@ -57,7 +57,7 @@ Windows용 디스크 정리 도구. 용량 분석, 중복 파일 탐색, 프로�
 | 설치 파일 빌드 | `npm run tauri build` | `bium/` |
 | Rust 컴파일 확인 | `cargo check` | `bium/src-tauri/` |
 | Rust 테스트 | `cargo test` | `bium/src-tauri/` |
-| Rust 린트·포맷 | `cargo clippy`, `cargo fmt` | `bium/src-tauri/` |
+| Rust 린트·포맷 | `cargo clippy --all-targets`, `cargo fmt` | `bium/src-tauri/` |
 
 - Rust를 설치한 직후 열려 있던 터미널에는 `cargo`가 PATH에 없을 수 있다. 새 터미널을 열거나 `$env:Path = "$env:USERPROFILE\.cargo\bin;" + $env:Path`를 실행한다.
 - 첫 Rust 컴파일은 2분 정도 걸린다. 이후에는 바뀐 부분만 다시 컴파일한다.
