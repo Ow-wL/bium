@@ -259,6 +259,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-opener",
  "tauri-plugin-os",
+ "tempfile",
 ]
 
 [[package]]

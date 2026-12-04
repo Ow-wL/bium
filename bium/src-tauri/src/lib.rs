@@ -1,3 +1,7 @@
+// 7단계(백그라운드 스캔, Tauri 명령)에서 연결하기 전까지는 테스트에서만 쓰인다.
+#[allow(dead_code)]
+mod scan;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
