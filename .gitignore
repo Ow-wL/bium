@@ -1,0 +1,18 @@
+# 앱 코드(bium/)의 무시 규칙은 bium/.gitignore와 bium/src-tauri/.gitignore에 있다.
+# 이 파일은 저장소 루트 전체에 적용되는 규칙만 둔다.
+
+# Claude Code 개인 설정 (권한 등 로컬 전용)
+.claude/settings.local.json
+
+# 프로젝트와 별개인 개인 학습 자료 (로컬에만 둔다)
+docs/ai-engineering-trends.md
+
+# 비밀 정보
+.env
+.env.*
+
+# OS·편집기
+Thumbs.db
+Desktop.ini
+.DS_Store
+.idea/
