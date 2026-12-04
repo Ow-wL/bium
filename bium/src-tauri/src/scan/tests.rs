@@ -260,3 +260,27 @@ fn recognizes_cloud_attributes() {
     // FILE_ATTRIBUTE_ARCHIVE(0x20), FILE_ATTRIBUTE_DIRECTORY(0x10)는 일반 항목이다.
     assert!(!is_cloud_not_local(0x20 | 0x10));
 }
+
+#[test]
+fn cancel_is_noticed_between_empty_folders() {
+    // 루트에 빈 폴더만 PROGRESS_CHECK_EVERY개 둔다. 마지막 항목에서 진행 보고가 와서 취소되면,
+    // 남은 빈 폴더들은 항목이 없어 항목 단위 확인이 불리지 않는다. 폴더 단위 확인이 이를 잡아야 한다.
+    let tmp = TempDir::new().unwrap();
+    for i in 0..PROGRESS_CHECK_EVERY {
+        fs::create_dir(tmp.path().join(format!("empty{i}"))).unwrap();
+    }
+
+    let cancel = AtomicBool::new(false);
+    let tree = scan(tmp.path(), &cancel, |_| {
+        cancel.store(true, Ordering::Relaxed)
+    })
+    .unwrap();
+
+    assert!(tree.cancelled);
+    let dirs: Vec<&Node> = tree.nodes.iter().skip(1).collect();
+    assert_eq!(dirs.len(), PROGRESS_CHECK_EVERY as usize);
+    assert!(
+        dirs.iter().all(|n| n.incomplete),
+        "읽지 못한 빈 폴더는 빈 폴더가 아니라 미완료다"
+    );
+}

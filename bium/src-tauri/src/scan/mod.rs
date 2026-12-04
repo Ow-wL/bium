@@ -4,6 +4,7 @@
 //! 폴더에 들어가기 *전에* 그 폴더가 링크인지, 내려받아지지 않은 클라우드 폴더인지 보고
 //! 들어갈지 정해야 하는데, walkdir은 판단할 기회를 주기 전에 폴더를 먼저 연다.
 
+pub mod service;
 mod tree;
 
 #[cfg(test)]
@@ -128,6 +129,11 @@ impl<F: FnMut(&ScanProgress)> Scanner<'_, F> {
         }
 
         while let Some((dir_id, dir_path)) = self.pending.pop() {
+            // 빈 폴더가 이어지면 항목 단위 확인(should_stop)이 불리지 않으므로 폴더마다 한 번 더 본다.
+            if self.is_cancelled() {
+                self.mark_incomplete(dir_id);
+                return;
+            }
             match fs::read_dir(&dir_path) {
                 Ok(entries) => {
                     if !self.read_entries(dir_id, &dir_path, entries) {
@@ -219,11 +225,17 @@ impl<F: FnMut(&ScanProgress)> Scanner<'_, F> {
         self.tree.nodes[id as usize].incomplete = true;
     }
 
-    /// 취소 여부를 확인하고, 때가 되면 진행 상황을 보고한다.
-    fn should_stop(&mut self, current_dir: &Path) -> bool {
+    fn is_cancelled(&mut self) -> bool {
         // Relaxed: 다른 데이터와의 순서는 필요 없고 "언젠가 true가 보이면" 충분하다.
         if self.cancel.load(Ordering::Relaxed) {
             self.tree.cancelled = true;
+        }
+        self.tree.cancelled
+    }
+
+    /// 취소 여부를 확인하고, 때가 되면 진행 상황을 보고한다.
+    fn should_stop(&mut self, current_dir: &Path) -> bool {
+        if self.is_cancelled() {
             return true;
         }
 
