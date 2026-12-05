@@ -1,5 +1,6 @@
 mod commands;
 mod scan;
+mod settings;
 
 /// 성능 측정 도구용. `--features bench`일 때만 존재하며 앱에는 포함되지 않는다.
 #[cfg(feature = "bench")]
@@ -7,7 +8,9 @@ mod scan;
 pub use scan::bench;
 
 use scan::service::ScanService;
+use settings::SettingsStore;
 use std::sync::Arc;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -20,12 +23,44 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // 명령들이 함께 쓰는 스캔 관리자. 작업 스레드로 넘기기 위해 Arc로 감싼다.
         .manage(Arc::new(ScanService::default()))
+        .setup(|app| {
+            // 앱 안 자동 업데이트(v0.1.2). 확인·설치는 화면(features/update)이 플러그인 API로 한다.
+            // 설치 파일의 서명은 tauri.conf.json의 공개 키로 검증한다.
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
+
+            // 설정 파일: %LOCALAPPDATA%\<identifier>\settings.json. 화면(WebView) 데이터와 같은 폴더라
+            // 설치 폴더 밖에 폴더를 하나만 만든다는 원칙(SPEC 6장)을 지킨다.
+            // app_config_dir()는 %APPDATA%(Roaming)라 폴더가 하나 더 생겨서 쓰지 않는다.
+            // 폴더를 못 찾으면 기본값으로 동작한다.
+            let path = app
+                .path()
+                .app_local_data_dir()
+                .map(|dir| dir.join("settings.json"))
+                .ok();
+            app.manage(SettingsStore::load(path));
+
+            // 창은 숨긴 채 시작하고 화면(main.tsx)이 첫 화면을 그린 뒤 보여 준다(테마 깜빡임 방지).
+            // 화면 코드가 실패해 그 호출이 오지 않아도 창이 영영 안 뜨는 일이 없게, 잠시 뒤 여기서 보여 준다.
+            if let Some(window) = app.get_webview_window("main") {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    if !window.is_visible().unwrap_or(true) {
+                        let _ = window.show();
+                    }
+                });
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::start_scan,
             commands::cancel_scan,
             commands::get_scan_status,
             commands::get_children,
             commands::get_skipped,
+            commands::get_settings,
+            commands::set_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

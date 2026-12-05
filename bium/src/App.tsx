@@ -1,6 +1,9 @@
 import { useTranslation } from "react-i18next";
 import { LanguageSelect } from "./components/LanguageSelect";
+import { SettingsSaveNotice } from "./components/SettingsSaveNotice";
+import { ThemeSelect } from "./components/ThemeSelect";
 import { ScanPanel } from "./features/scan/ScanPanel";
+import { UpdateBanner } from "./features/update/UpdateBanner";
 import logoUrl from "./assets/logo.svg";
 import "./App.css";
 
@@ -15,8 +18,13 @@ function App() {
           <img src={logoUrl} alt="" width={26} height={26} />
           <h1 className="app-name">{t("app.name")}</h1>
         </div>
-        <LanguageSelect />
+        <div className="header-controls">
+          <ThemeSelect />
+          <LanguageSelect />
+        </div>
       </header>
+      <UpdateBanner />
+      <SettingsSaveNotice />
 
       <main className="app-main">
         <div className="container">

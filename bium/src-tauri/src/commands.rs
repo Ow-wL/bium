@@ -1,4 +1,4 @@
-//! 화면(JS)에서 `invoke`로 부르는 Tauri 명령. 실제 일은 `scan::service`가 하고, 여기는 연결만 한다.
+//! 화면(JS)에서 `invoke`로 부르는 Tauri 명령. 실제 일은 `scan::service`와 `settings`가 하고, 여기는 연결만 한다.
 //!
 //! 이 명령들은 `async`가 아니어서 메인 스레드에서 실행된다. 그래서 오래 걸리는 일은 하지 않고,
 //! 스캔은 전용 스레드를 만들어 넘긴 뒤 바로 돌아온다.
@@ -6,6 +6,7 @@
 use crate::scan::NodeId;
 use crate::scan::service::{self, ScanEvent, ScanId, ScanService, ScanStatus, StartError};
 use crate::scan::view::{ChildrenPage, QueryError, SkippedPage};
+use crate::settings::{SaveError, Settings, SettingsStore};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::State;
@@ -75,4 +76,16 @@ pub fn get_skipped(
 #[tauri::command]
 pub fn get_scan_status(service: State<'_, Arc<ScanService>>) -> ScanStatus {
     service.status()
+}
+
+/// 저장된 설정(테마, 언어)을 돌려준다. 화면이 첫 화면을 그리기 전에 부른다.
+#[tauri::command]
+pub fn get_settings(store: State<'_, SettingsStore>) -> Settings {
+    store.get()
+}
+
+/// 설정을 저장한다. 값의 종류는 `Settings` 타입이 정하므로 모르는 값은 여기 오기 전에 거부된다.
+#[tauri::command]
+pub fn set_settings(settings: Settings, store: State<'_, SettingsStore>) -> Result<(), SaveError> {
+    store.set(settings)
 }

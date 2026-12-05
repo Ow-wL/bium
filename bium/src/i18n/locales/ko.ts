@@ -6,8 +6,30 @@ export const ko = {
     name: "비움",
     tagline: "PC 저장 공간을 빠르게 파악하고, 안전하게 비우는 디스크 정리 도구",
   },
+  common: {
+    close: "닫기",
+  },
   language: {
     label: "언어",
+  },
+  theme: {
+    label: "테마",
+    system: "시스템 설정",
+    light: "밝게",
+    dark: "어둡게",
+  },
+  update: {
+    available: "새 버전 {{version}}이 나왔습니다.",
+    install: "지금 업데이트",
+    later: "나중에",
+    downloading: "{{version}} 내려받는 중…",
+    scanRunning: "스캔이 끝난 뒤에 업데이트할 수 있습니다. 업데이트하면 앱이 잠시 닫힙니다.",
+    installing: "서명을 확인하고 설치를 시작합니다. 앱이 잠시 닫혔다가 다시 열립니다.",
+    failed: "업데이트하지 못했습니다. 다시 시도하거나 GitHub Releases에서 설치 파일을 받으세요.",
+    retry: "다시 시도",
+  },
+  settings: {
+    saveFailed: "설정을 저장하지 못했습니다. 지금 화면에는 적용됐지만, 다음에 실행하면 이전 설정으로 열립니다.",
   },
   scan: {
     pick: "폴더 선택해서 스캔",

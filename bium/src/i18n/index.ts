@@ -61,11 +61,10 @@ function applyLanguageToDocument(lng: string) {
  * 다국어를 초기화한다. 첫 화면을 그리기 전에 끝나야
  * 영어가 잠깐 보였다가 한국어로 바뀌는 현상이 없다.
  *
- * 언어 선택은 아직 저장하지 않는다. 설정 저장(F-COM-3)을 만들 때
- * "저장된 값 → Windows 표시 언어 → 영어" 순서로 바꾼다.
+ * 언어는 "저장된 값(사용자가 고른 언어) → Windows 표시 언어 → 영어" 순서로 정한다.
  */
-export async function initI18n() {
-  const lng = await detectSystemLanguage();
+export async function initI18n(saved: Language | null) {
+  const lng = saved ?? (await detectSystemLanguage());
 
   i18n.on("languageChanged", applyLanguageToDocument);
 

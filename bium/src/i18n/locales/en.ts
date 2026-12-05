@@ -7,8 +7,30 @@ export const en = {
     name: "Bium",
     tagline: "A disk cleaner that shows what fills your PC and frees space safely",
   },
+  common: {
+    close: "Close",
+  },
   language: {
     label: "Language",
+  },
+  theme: {
+    label: "Theme",
+    system: "System",
+    light: "Light",
+    dark: "Dark",
+  },
+  update: {
+    available: "Bium {{version}} is available.",
+    install: "Update now",
+    later: "Later",
+    downloading: "Downloading {{version}}…",
+    scanRunning: "You can update after the scan finishes. Bium closes briefly while updating.",
+    installing: "Verifying the signature and starting the installer. Bium will close and reopen.",
+    failed: "The update failed. Try again, or download the installer from GitHub Releases.",
+    retry: "Try again",
+  },
+  settings: {
+    saveFailed: "Your settings could not be saved. They apply now, but Bium will open with the previous settings next time.",
   },
   scan: {
     pick: "Choose a folder to scan",

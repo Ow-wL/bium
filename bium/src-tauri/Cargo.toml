@@ -1,6 +1,6 @@
 [package]
 name = "bium"
-version = "0.1.1"
+version = "0.1.2"
 description = "Windows disk cleaner"
 authors = ["Ow-wL"]
 license = "MIT"
@@ -29,6 +29,10 @@ tauri-plugin-dialog = "2"
 # Microsoft가 관리하는 Windows API 바인딩. 앱은 드라이브 사용량 조회(진행률 어림)에만 쓴다.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+# 앱 안 자동 업데이트(v0.1.2). 데스크톱에서만 동작하는 플러그인이라 공식 문서대로 데스크톱 대상에만 넣는다.
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+tauri-plugin-updater = "2.14.1"
 
 [features]
 # 성능 측정용 예제(examples/scan_bench.rs)를 빌드할 때만 켠다. 메모리·CPU 시간 측정 API를 추가로 쓴다.

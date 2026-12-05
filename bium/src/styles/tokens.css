@@ -3,10 +3,12 @@
  * 색은 로고(남색 #14213D, 민트 #2EC4A6, 연민트 #A7F0DF)에서 가져왔다.
  * 바탕과 글자는 중립 회색으로 두고, 민트는 막대·아이콘·포커스처럼 눈길이 가야 하는 곳에만 쓴다.
  * 컴포넌트는 아래 "용도" 변수만 쓴다. 색 값을 직접 쓰지 않아야 테마를 한 곳에서 바꿀 수 있다.
- * 밝은·어두운 테마는 Windows 설정(prefers-color-scheme)을 따른다.
+ * 테마(v0.1.2): <html data-theme="light|dark">를 본다. 값은 화면 코드(src/theme.ts)가
+ * 설정(시스템/밝게/어둡게)과 Windows 설정을 보고 정한다. CSS는 미디어 쿼리 대신 이 속성만 본다.
+ * 그래야 "시스템"이 아닌 선택이 Windows 설정을 이기고, 어두운 값이 한 곳에만 있다.
  */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   /* 로고 색 */
   --brand-navy: #14213d;
@@ -75,30 +77,31 @@
   --row-height: 40px;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-bg: #0d1321;
-    --color-surface: #141c2e;
-    --color-surface-hover: #1a2438;
-    --color-border: #222e45;
-    --color-border-strong: #2f3d5a;
+:root[data-theme="dark"] {
+  /* 스크롤바와 기본 입력 요소도 어둡게 그린다 */
+  color-scheme: dark;
 
-    --color-text: #e8ecf3;
-    --color-text-muted: #95a1b5;
-    --color-text-subtle: #6b778c;
+  --color-bg: #0d1321;
+  --color-surface: #141c2e;
+  --color-surface-hover: #1a2438;
+  --color-border: #222e45;
+  --color-border-strong: #2f3d5a;
 
-    /* 어두운 바탕에서는 남색 버튼이 묻혀서 민트를 주 버튼으로 쓴다 */
-    --color-primary: var(--brand-mint);
-    --color-primary-hover: #4fd6bb;
-    --color-on-primary: var(--brand-navy);
-    --color-accent-soft: #12322f;
-    --color-accent-text: #6fe0c8;
+  --color-text: #e8ecf3;
+  --color-text-muted: #95a1b5;
+  --color-text-subtle: #6b778c;
 
-    --color-warning-bg: #2a2114;
-    --color-warning-border: #4d3a18;
-    --color-warning-text: #f2cf8c;
+  /* 어두운 바탕에서는 남색 버튼이 묻혀서 민트를 주 버튼으로 쓴다 */
+  --color-primary: var(--brand-mint);
+  --color-primary-hover: #4fd6bb;
+  --color-on-primary: var(--brand-navy);
+  --color-accent-soft: #12322f;
+  --color-accent-text: #6fe0c8;
 
-    --shadow-card: none;
-    --shadow-button: none;
-  }
+  --color-warning-bg: #2a2114;
+  --color-warning-border: #4d3a18;
+  --color-warning-text: #f2cf8c;
+
+  --shadow-card: none;
+  --shadow-button: none;
 }

@@ -232,9 +232,15 @@ progress::-webkit-progress-value {
   border-radius: var(--radius-pill);
 }
 
-/* ---------- 언어 선택 ---------- */
+/* ---------- 헤더: 테마·언어 선택 ---------- */
 
-.language-select {
+.header-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+}
+
+.header-select {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -242,7 +248,7 @@ progress::-webkit-progress-value {
   font-size: var(--text-sm);
 }
 
-.language-select select {
+.header-select select {
   font: inherit;
   color: var(--color-text);
   background-color: var(--color-surface);
@@ -251,6 +257,53 @@ progress::-webkit-progress-value {
   height: 32px;
   padding: 0 var(--space-2);
   cursor: pointer;
+}
+
+/* ---------- 헤더 아래 알림(업데이트, 설정 저장 실패) ---------- */
+
+.app-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 52px;
+  padding: var(--space-2) var(--space-5);
+  border-bottom: 1px solid var(--color-border);
+  background-color: var(--color-accent-soft);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+}
+
+.app-banner.is-warning {
+  background-color: var(--color-warning-bg);
+  border-bottom-color: var(--color-warning-border);
+  color: var(--color-warning-text);
+}
+
+.app-banner .banner-text {
+  flex: 1;
+  font-weight: var(--weight-medium);
+}
+
+.app-banner .banner-hint {
+  display: block;
+  margin-top: 2px;
+  font-weight: var(--weight-regular);
+  color: var(--color-text-muted);
+}
+
+.app-banner .banner-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.app-banner .btn {
+  height: 32px;
+}
+
+.app-banner progress {
+  flex: 0 0 240px;
+  background-color: var(--color-surface);
 }
 
 /* ---------- 스캔 ---------- */
