@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
-import { formatBytes, formatNumber } from "../../lib/format";
+import { formatBytes, formatDuration, formatNumber, formatPercent } from "../../lib/format";
 import { useScan } from "./useScan";
 import { FolderList } from "./FolderList";
 import { SkippedList } from "./SkippedList";
@@ -51,13 +51,44 @@ function RunningView({ state }: { state: Extract<ReturnType<typeof useScan>["sta
   if (!state.live) {
     return <p role="status">{t("scan.runningDetached")}</p>;
   }
+  const total = state.estimatedTotalBytes;
+  // 어림값이라 실제 합계가 사용량을 넘을 수 있다. 끝나기 전에는 99%에서 멈춘다.
+  const ratio = total !== null && total > 0 ? Math.min(state.bytesScanned / total, MAX_RUNNING_RATIO) : null;
+
   return (
     <div role="status" className="scan-running">
       {state.rootPath && <p className="path">{t("scan.running", { path: state.rootPath })}</p>}
+      {ratio !== null && total !== null && (
+        <div className="scan-progress">
+          <progress value={ratio} max={1} aria-label={t("scan.progressLabel")} />
+          <p>
+            {t("scan.estimatedProgress", {
+              percent: formatPercent(Math.floor(ratio * 100) / 100, locale),
+              size: formatBytes(state.bytesScanned, locale),
+              total: formatBytes(total, locale),
+            })}
+          </p>
+        </div>
+      )}
       <p>{t("scan.filesScanned", { n: formatNumber(state.filesScanned, locale) })}</p>
+      {state.startedAt !== null && <Elapsed since={state.startedAt} />}
       {state.currentDir && <p className="path muted">{state.currentDir}</p>}
     </div>
   );
+}
+
+/** 진행 중 진행률의 상한. 100%는 실제로 끝났을 때만 보인다. */
+const MAX_RUNNING_RATIO = 0.99;
+
+/** 경과 시간. 1초마다 다시 그린다. */
+function Elapsed({ since }: { since: number }) {
+  const { t } = useTranslation();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <p>{t("scan.elapsed", { time: formatDuration(now - since) })}</p>;
 }
 
 function ScanResult({ scanId, summary }: { scanId: ScanId; summary: ScanSummary }) {

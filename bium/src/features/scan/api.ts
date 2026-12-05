@@ -20,7 +20,18 @@ export interface ErrorInfo {
 }
 
 export type ScanEvent =
-  | { event: "progress"; data: { scanId: ScanId; filesScanned: number; currentDir: string } }
+  | {
+      event: "progress";
+      data: {
+        scanId: ScanId;
+        filesScanned: number;
+        /** 지금까지 센 파일 크기의 합. */
+        bytesScanned: number;
+        /** 드라이브 전체 스캔일 때만: 드라이브 사용량(진행률 어림의 분모). */
+        estimatedTotalBytes: number | null;
+        currentDir: string;
+      };
+    }
   | { event: "finished"; data: { scanId: ScanId; summary: ScanSummary } }
   | { event: "failed"; data: { scanId: ScanId; error: ErrorInfo } };
 

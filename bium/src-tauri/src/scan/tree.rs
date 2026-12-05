@@ -204,6 +204,8 @@ impl ScanTree {
 pub struct ScanProgress {
     /// 지금까지 기록한 파일 수.
     pub files_scanned: u64,
+    /// 지금까지 기록한 파일 크기의 합(논리 크기). 진행률 어림에 쓴다.
+    pub bytes_scanned: u64,
     /// 지금 읽고 있는 폴더.
     pub current_dir: PathBuf,
 }

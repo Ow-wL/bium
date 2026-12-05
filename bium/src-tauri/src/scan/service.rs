@@ -4,7 +4,7 @@
 //! 실제 앱에서는 Tauri Channel로, 테스트에서는 Vec에 모으는 식으로 바꿔 끼운다.
 
 use super::view::{self, ChildrenPage, QueryError, SkippedPage};
-use super::{NodeId, ROOT_ID, ScanError, ScanTree, scan};
+use super::{NodeId, ROOT_ID, ScanError, ScanTree, scan, volume};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +26,10 @@ pub enum ScanEvent {
     Progress {
         scan_id: ScanId,
         files_scanned: u64,
+        /// 지금까지 센 파일 크기의 합.
+        bytes_scanned: u64,
+        /// 드라이브 전체 스캔일 때만: 진행률의 분모로 쓸 드라이브 사용량. 어림값이다.
+        estimated_total_bytes: Option<u64>,
         /// 표시용 문자열. 화면은 이 경로로 어떤 작업도 요청하지 않는다.
         current_dir: String,
     },
@@ -290,10 +294,15 @@ pub fn run_worker(
     // 새 트리를 만들기 전에 이전 트리를 버린다. 100만 항목 트리 두 개가 동시에 메모리에 있지 않게.
     drop(service.take_last());
 
+    // 드라이브 전체를 스캔할 때만 진행률을 어림할 수 있다. 시작할 때 한 번만 읽는다.
+    let estimated_total_bytes = volume::estimated_total_bytes(&root);
+
     let result = scan(&root, &reservation.cancel, |progress| {
         send(ScanEvent::Progress {
             scan_id,
             files_scanned: progress.files_scanned,
+            bytes_scanned: progress.bytes_scanned,
+            estimated_total_bytes,
             current_dir: progress.current_dir.to_string_lossy().into_owned(),
         });
     });
@@ -473,6 +482,8 @@ mod tests {
         let event = ScanEvent::Progress {
             scan_id: 3,
             files_scanned: 10,
+            bytes_scanned: 2048,
+            estimated_total_bytes: None,
             current_dir: r"C:\x".into(),
         };
         let json = serde_json::to_value(&event).unwrap();
@@ -480,7 +491,13 @@ mod tests {
             json,
             serde_json::json!({
                 "event": "progress",
-                "data": { "scanId": 3, "filesScanned": 10, "currentDir": r"C:\x" }
+                "data": {
+                    "scanId": 3,
+                    "filesScanned": 10,
+                    "bytesScanned": 2048,
+                    "estimatedTotalBytes": null,
+                    "currentDir": r"C:\x"
+                }
             })
         );
         let err = serde_json::to_value(StartError::AlreadyRunning).unwrap();

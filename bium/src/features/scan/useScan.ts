@@ -19,7 +19,11 @@ export type ScanState =
       /** 시작 응답이나 첫 이벤트가 오기 전에는 모른다. */
       scanId: ScanId | null;
       filesScanned: number;
+      bytesScanned: number;
+      estimatedTotalBytes: number | null;
       currentDir: string | null;
+      /** 시작 시각(Date.now). 새로고침으로 다시 붙은 경우에는 모른다. */
+      startedAt: number | null;
       cancelling: boolean;
       /** false면 화면이 새로고침되어 진행 이벤트를 받지 못하는 상태(상태 조회로 끝을 확인한다). */
       live: boolean;
@@ -44,7 +48,10 @@ export function useScan() {
       rootPath: path,
       scanId: null,
       filesScanned: 0,
+      bytesScanned: 0,
+      estimatedTotalBytes: null,
       currentDir: null,
+      startedAt: Date.now(),
       cancelling: false,
       live: true,
     });
@@ -59,6 +66,8 @@ export function useScan() {
                   ...prev,
                   scanId: event.data.scanId,
                   filesScanned: event.data.filesScanned,
+                  bytesScanned: event.data.bytesScanned,
+                  estimatedTotalBytes: event.data.estimatedTotalBytes,
                   currentDir: event.data.currentDir,
                 }
               : prev,
@@ -104,7 +113,10 @@ export function useScan() {
             rootPath: null,
             scanId: status.runningScanId,
             filesScanned: 0,
+            bytesScanned: 0,
+            estimatedTotalBytes: null,
             currentDir: null,
+            startedAt: null,
             cancelling: false,
             live: false,
           });

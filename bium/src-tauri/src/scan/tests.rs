@@ -1,5 +1,6 @@
 //! 스캔 테스트. 모든 테스트는 `tempfile`이 만든 임시 폴더 안에서만 파일을 만들고 읽는다.
 
+use super::worker::{Batch, DirEnd, WorkQueue};
 use super::*;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
@@ -234,14 +235,25 @@ fn cancel_during_scan_returns_consistent_partial_tree() {
         }
     }
 
+    for workers in [1, 8] {
+        cancel_on_first_report(tmp.path(), workers);
+    }
+}
+
+fn cancel_on_first_report(root: &Path, workers: usize) {
     let cancel = AtomicBool::new(false);
     let mut reports = 0;
     // 첫 진행 보고가 오면 취소한다.
-    let tree = scan(tmp.path(), &cancel, |progress| {
-        reports += 1;
-        assert!(progress.current_dir.starts_with(tmp.path()));
-        cancel.store(true, Ordering::Relaxed);
-    })
+    let tree = scan_with_workers(
+        root,
+        &cancel,
+        |progress| {
+            reports += 1;
+            assert!(progress.current_dir.starts_with(root));
+            cancel.store(true, Ordering::Relaxed);
+        },
+        workers,
+    )
     .unwrap();
 
     assert_eq!(reports, 1);
@@ -281,19 +293,24 @@ fn cancel_is_noticed_between_empty_folders() {
         fs::create_dir(tmp.path().join(format!("empty{i}"))).unwrap();
     }
 
-    let cancel = AtomicBool::new(false);
-    let tree = scan(tmp.path(), &cancel, |_| {
-        cancel.store(true, Ordering::Relaxed)
-    })
-    .unwrap();
+    for workers in [1, 8] {
+        let cancel = AtomicBool::new(false);
+        let tree = scan_with_workers(
+            tmp.path(),
+            &cancel,
+            |_| cancel.store(true, Ordering::Relaxed),
+            workers,
+        )
+        .unwrap();
 
-    assert!(tree.cancelled);
-    let dirs: Vec<&Node> = tree.nodes.iter().skip(1).collect();
-    assert_eq!(dirs.len(), PROGRESS_CHECK_EVERY as usize);
-    assert!(
-        dirs.iter().all(|n| n.incomplete),
-        "읽지 못한 빈 폴더는 빈 폴더가 아니라 미완료다"
-    );
+        assert!(tree.cancelled);
+        let dirs: Vec<&Node> = tree.nodes.iter().skip(1).collect();
+        assert_eq!(dirs.len(), PROGRESS_CHECK_EVERY as usize);
+        assert!(
+            dirs.iter().all(|n| n.incomplete),
+            "읽지 못한 빈 폴더는 빈 폴더가 아니라 미완료다"
+        );
+    }
 }
 
 #[test]
@@ -331,4 +348,232 @@ fn child_index_covers_every_node_once() {
     }
     assert_eq!(seen[0], 0);
     assert!(seen[1..].iter().all(|&count| count == 1));
+}
+
+/// 경로 → (종류, 크기, 파일 수, 미완료). 노드 ID나 순서와 상관없이 두 결과를 비교하는 데 쓴다.
+fn summarize(tree: &ScanTree) -> std::collections::BTreeMap<PathBuf, (NodeKind, u64, u64, bool)> {
+    (0..tree.nodes.len() as NodeId)
+        .map(|id| {
+            let node = &tree.nodes[id as usize];
+            (
+                tree.path_of(id).unwrap(),
+                (node.kind, node.size, node.file_count, node.incomplete),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn parallel_scan_matches_single_worker() {
+    let tmp = TempDir::new().unwrap();
+    // 묶음 크기(256)보다 큰 폴더, 깊은 폴더, 빈 폴더, 형제 폴더 여러 개를 섞는다.
+    for i in 0..600 {
+        write_file(&tmp.path().join(format!("big/f{i}.bin")), i % 7);
+    }
+    write_file(&tmp.path().join("deep/a/b/c/d/e/f.bin"), 11);
+    fs::create_dir_all(tmp.path().join("empty/inner")).unwrap();
+    for d in 0..30 {
+        for f in 0..5 {
+            write_file(&tmp.path().join(format!("many/d{d}/s/f{f}.bin")), d + f);
+        }
+    }
+
+    let never = AtomicBool::new(false);
+    let single = scan_with_workers(tmp.path(), &never, |_| {}, 1).unwrap();
+    for workers in [2, 8] {
+        let parallel = scan_with_workers(tmp.path(), &never, |_| {}, workers).unwrap();
+        assert_eq!(
+            summarize(&single),
+            summarize(&parallel),
+            "작업자 {workers}개"
+        );
+        assert!(!parallel.is_partial());
+        // 부모가 항상 먼저 ID를 받는다(역순 집계의 전제).
+        for (id, node) in parallel.nodes.iter().enumerate().skip(1) {
+            assert!((node.parent.unwrap() as usize) < id);
+        }
+    }
+    assert_eq!(single.root().file_count, 600 + 1 + 150);
+}
+
+#[test]
+fn cancel_keeps_every_complete_folder_really_complete() {
+    // 폴더마다 파일 100개. 취소 후에도 "미완료가 아닌" 폴더는 100개를 모두 담고 있어야 한다.
+    let tmp = TempDir::new().unwrap();
+    for dir in 0..40 {
+        for file in 0..100 {
+            write_file(&tmp.path().join(format!("d{dir}/f{file}.bin")), 1);
+        }
+    }
+
+    // 1) 첫 진행 보고(256번째 항목)에서 빌더가 취소를 본다.
+    for workers in [1, 4, 8] {
+        let cancel = AtomicBool::new(false);
+        let tree = scan_with_workers(
+            tmp.path(),
+            &cancel,
+            |_| cancel.store(true, Ordering::Relaxed),
+            workers,
+        )
+        .unwrap();
+        assert!(tree.cancelled);
+        assert_complete_folders_are_full(&tree, &format!("작업자 {workers}개, 첫 보고에서 취소"));
+    }
+
+    // 2) 다른 스레드가 임의의 시점에 취소한다. 작업자가 먼저 취소를 볼 수도 있다.
+    //    스캔이 먼저 끝나 버린 경우도 결과는 일관돼야 한다.
+    for workers in [2, 8] {
+        for delay_us in [0, 200, 1_000, 3_000] {
+            let cancel = AtomicBool::new(false);
+            let tree = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_micros(delay_us));
+                    cancel.store(true, Ordering::Relaxed);
+                });
+                scan_with_workers(tmp.path(), &cancel, |_| {}, workers)
+            });
+            // 스캔 시작 전에 취소되면 Err(Cancelled)이고, 그것도 올바른 결과다.
+            if let Ok(tree) = tree {
+                assert_complete_folders_are_full(
+                    &tree,
+                    &format!("작업자 {workers}개, {delay_us}us 뒤 취소"),
+                );
+            }
+        }
+    }
+}
+
+/// 미완료가 아닌 폴더는 파일 100개를 모두 담고 있고, 합계는 기록된 파일과 맞아야 한다.
+fn assert_complete_folders_are_full(tree: &ScanTree, label: &str) {
+    if tree.cancelled {
+        assert!(tree.root().incomplete, "{label}");
+    }
+    for (id, node) in tree.nodes.iter().enumerate().skip(1) {
+        if node.kind == NodeKind::Dir && !node.incomplete {
+            assert_eq!(tree.children(id as NodeId).len(), 100, "{label}");
+        }
+    }
+    let recorded_files = tree
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::File)
+        .count() as u64;
+    assert_eq!(tree.root().file_count, recorded_files, "{label}");
+}
+
+#[test]
+fn skipped_entries_are_sorted_by_path() {
+    let tmp = TempDir::new().unwrap();
+    write_file(&tmp.path().join("open/f.bin"), 1);
+    let locked_b = tmp.path().join("b_locked");
+    let locked_a = tmp.path().join("a_locked");
+    fs::create_dir(&locked_b).unwrap();
+    fs::create_dir(&locked_a).unwrap();
+
+    let (single, parallel) = {
+        let _guard_b = DenyListGuard::new(&locked_b);
+        let _guard_a = DenyListGuard::new(&locked_a);
+        let never = AtomicBool::new(false);
+        (
+            scan_with_workers(tmp.path(), &never, |_| {}, 1).unwrap(),
+            scan_with_workers(tmp.path(), &never, |_| {}, 8).unwrap(),
+        )
+    };
+
+    for tree in [&single, &parallel] {
+        let paths: Vec<&Path> = tree.skipped.iter().map(|s| s.path.as_path()).collect();
+        assert_eq!(paths, [locked_a.as_path(), locked_b.as_path()]);
+        assert!(
+            tree.skipped
+                .iter()
+                .all(|s| s.reason == SkipReason::AccessDenied)
+        );
+    }
+    assert_eq!(summarize(&single), summarize(&parallel));
+}
+
+/// 루트 아래에 폴더 `n`개가 있는 트리를 직접 만든다. 빌더에 결과를 손으로 넣어 보는 테스트용.
+fn tree_with_dirs(n: usize) -> ScanTree {
+    let dir = |name: &str, parent: Option<NodeId>| Node {
+        name: std::ffi::OsString::from(name).into_boxed_os_str(),
+        parent,
+        kind: NodeKind::Dir,
+        size: 0,
+        file_count: 0,
+        modified: None,
+        attributes: 0,
+        incomplete: false,
+    };
+    let mut nodes = vec![dir("", None)];
+    nodes.extend((0..n).map(|i| dir(&format!("d{i}"), Some(ROOT_ID))));
+    ScanTree {
+        root_path: PathBuf::from(r"C:\x"),
+        nodes,
+        skipped: Vec::new(),
+        cancelled: false,
+        child_offsets: Vec::new(),
+        child_ids: Vec::new(),
+    }
+}
+
+#[test]
+fn cancel_seen_only_by_worker_marks_result_cancelled() {
+    // 빌더는 아직 취소를 못 봤고, 작업자가 먼저 보고 "취소됨"으로 끝낸 상황.
+    let cancel = AtomicBool::new(false);
+    let mut scanner = Scanner::new(tree_with_dirs(2), &cancel, |_| {});
+    let queue = WorkQueue::new();
+    scanner.outstanding = 1; // d0: 작업자가 읽던 폴더
+    scanner.publish(&queue, &mut vec![(2, PathBuf::from(r"C:\x\d1"))]); // d1: 아직 아무도 꺼내지 않음
+
+    let (sender, results) = mpsc::sync_channel(4);
+    sender
+        .send(Batch {
+            dir_id: 1,
+            dir_path: PathBuf::from(r"C:\x\d0"),
+            items: Vec::new(),
+            end: Some(DirEnd::Cancelled),
+        })
+        .unwrap();
+    scanner.receive(&queue, &results);
+    let tree = scanner.finish();
+
+    assert!(tree.cancelled, "작업자가 본 취소도 결과에 남아야 한다");
+    assert!(tree.is_partial());
+    assert!(tree.nodes[1].incomplete);
+    assert!(tree.nodes[2].incomplete, "꺼내지 않은 폴더도 미완료다");
+    assert!(tree.root().incomplete);
+}
+
+#[test]
+fn failure_arriving_after_cancel_is_not_recorded() {
+    // 빌더가 결과를 기다리는 사이 취소되고, 그 뒤 "폴더 열기 실패"가 도착한 상황.
+    let cancel = AtomicBool::new(false);
+    let mut scanner = Scanner::new(tree_with_dirs(1), &cancel, |_| {});
+    let queue = WorkQueue::new();
+    scanner.outstanding = 1;
+
+    let (sender, results) = mpsc::sync_channel(4);
+    let tree = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            cancel.store(true, Ordering::Relaxed);
+            sender
+                .send(Batch {
+                    dir_id: 1,
+                    dir_path: PathBuf::from(r"C:\x\d0"),
+                    items: Vec::new(),
+                    end: Some(DirEnd::Failed(SkipReason::AccessDenied)),
+                })
+                .unwrap();
+        });
+        scanner.receive(&queue, &results);
+        scanner.finish()
+    });
+
+    assert!(tree.cancelled);
+    assert!(
+        tree.skipped.is_empty(),
+        "취소 뒤에 도착한 결과는 반영하지 않는다"
+    );
+    assert!(tree.nodes[1].incomplete);
 }

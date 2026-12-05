@@ -25,6 +25,22 @@ serde_json = "1"
 tauri-plugin-os = "2"
 tauri-plugin-dialog = "2"
 
+# Microsoft가 관리하는 Windows API 바인딩. 앱은 드라이브 사용량 조회(진행률 어림)에만 쓴다.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+[features]
+# 성능 측정용 예제(examples/scan_bench.rs)를 빌드할 때만 켠다. 메모리·CPU 시간 측정 API를 추가로 쓴다.
+bench = [
+    "windows-sys/Win32_Foundation",
+    "windows-sys/Win32_System_ProcessStatus",
+    "windows-sys/Win32_System_Threading",
+]
+
+[[example]]
+name = "scan_bench"
+required-features = ["bench"]
+
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

@@ -248,3 +248,13 @@ body {
   align-items: center;
   gap: 12px;
 }
+
+.scan-progress {
+  margin: 8px 0;
+}
+
+.scan-progress progress {
+  width: 100%;
+  max-width: 480px;
+  height: 10px;
+}
