@@ -1,8 +1,11 @@
 ; Bium: Tauri CLI 2.13.0 기본 NSIS 템플릿(crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi,
-; 태그 tauri-cli-v2.13.0)을 복사해 "Bium:" 주석이 붙은 두 곳만 고쳤다. Tauri CLI를 올리면
-; 새 기본 템플릿에 같은 두 곳을 다시 옮긴다.
+; 태그 tauri-cli-v2.13.0)을 복사해 "Bium:" 주석이 붙은 곳만 고쳤다. Tauri CLI를 올리면
+; 새 기본 템플릿에 같은 수정을 다시 옮긴다.
 ;
-; 바꾼 동작: 사용자가 직접 대화형으로 제거하면 "앱 데이터 삭제"를 미리 켠다(끌 수 있음).
+; 바꾼 동작 1: 설치·제거 화면의 머리 이미지와 옆 이미지를 이미지 칸의 실제 픽셀 크기에 맞춰 다시 그린다
+; (아래 "Bium: 이미지" 부분). 앱 데이터 동작과는 관계없다.
+;
+; 바꾼 동작 2: 사용자가 직접 대화형으로 제거하면 "앱 데이터 삭제"를 미리 켠다(끌 수 있음).
 ; 설치 프로그램이 이전 버전 제거 프로그램을 부른 경우(업그레이드의 "설치 전에 제거")에는
 ; 기본값(꺼짐)을 그대로 둬서 앱 데이터가 남는다. 이 구분은 설치 프로그램이 자기 프로세스에
 ; 환경 변수 BIUM_INSTALLER를 설정하고, 자식 프로세스인 제거 프로그램이 그것을 읽어서 한다.
@@ -227,6 +230,13 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !endif
 !endif
 
+; Bium: 이미지. MUI 기본 동작(FitControl)은 이미지를 칸 크기에 맞춰 가로세로 비율을 무시하고 픽셀을 복제해 늘린다.
+; 한국어 화면(대화 상자가 영어보다 넓고 낮다)이나 125%·150% 화면 배율에서는 로고와 글자가 깨진다.
+; 그래서 기준 크기의 3배로 만든 이미지(windows/make-installer-images.ps1)를 화면이 뜰 때 칸의 실제 크기로
+; 줄여 다시 그린다. 줄이는 방식은 HALFTONE(면적 평균)이고, 비율을 지킨 채 칸을 채우며 넘치는 가장자리는 자른다.
+!define MUI_CUSTOMFUNCTION_GUIINIT BiumGuiInit
+!define MUI_CUSTOMFUNCTION_UNGUIINIT un.BiumGuiInit
+
 ; Define registry key to store installer language
 !define MUI_LANGDLL_REGISTRY_ROOT "HKCU"
 !define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
@@ -235,6 +245,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW BiumWelcomeShow ; Bium: 이미지
 !insertmacro MUI_PAGE_WELCOME
 
 ; 2. License Page (if defined)
@@ -283,6 +294,7 @@ Page custom PageReinstall PageLeaveReinstall
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW BiumFinishShow ; Bium: 이미지
 ; Allow hooks to `!undef` or redefine the finish page defines above
 !ifmacrodef NSIS_HOOK_PREFINISHPAGE
   !insertmacro NSIS_HOOK_PREFINISHPAGE
@@ -291,6 +303,230 @@ Page custom PageReinstall PageLeaveReinstall
 
 Function RunMainBinary
   nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+FunctionEnd
+
+; Bium: 이미지. 스택에 [이미지 칸 핸들, BMP 경로]를 넣고 부르면 칸에 맞춘 새 비트맵을 칸에 넣고
+; 그 핸들을 돌려준다. 한 단계라도 실패하면 0을 돌려주고 칸에는 원래 이미지가 그대로 남는다.
+; 새 비트맵이 칸에 붙은 것을 확인한 뒤에만 이전 비트맵을 지운다.
+!if ${NSIS_PTR_SIZE} > 4
+  !define BIUM_BITMAP_STRUCT_SIZE 32 ; BITMAP (x64: bmBits 앞에 정렬 패딩)
+!else
+  !define BIUM_BITMAP_STRUCT_SIZE 24 ; BITMAP (x86)
+!endif
+!macro BIUM_DEFINE_FIT_IMAGE UN
+Function ${UN}BiumFitImage
+  System::Store "S"
+  Pop $9 ; BMP 경로
+  Pop $0 ; 이미지 칸
+  StrCpy $R9 0 ; 결과(새 비트맵)
+  StrCpy $4 0  ; 원본 비트맵
+  StrCpy $8 0  ; 원본용 DC
+  StrCpy $R6 0 ; 결과용 DC
+  StrCpy $R8 0 ; 그린 비트맵(칸에 붙기 전)
+
+  ; 칸의 실제 픽셀 크기: $2 x $3
+  StrCpy $2 0
+  StrCpy $3 0
+  System::Alloc 16
+  Pop $1
+  ${If} $1 P<> 0
+    System::Call 'user32::GetClientRect(p r0, p r1) i .r5'
+    ${If} $5 <> 0
+      System::Call '*$1(i, i, i .r2, i .r3)'
+    ${EndIf}
+    System::Free $1
+  ${EndIf}
+  ${If} $2 <= 0
+  ${OrIf} $3 <= 0
+    Goto done
+  ${EndIf}
+
+  ; 원본 비트맵과 크기: $5 x $6
+  System::Call 'user32::LoadImage(p 0, t r9, i 0, i 0, i 0, i 0x10) p .r4' ; IMAGE_BITMAP, LR_LOADFROMFILE
+  ${If} $4 P= 0
+    Goto done
+  ${EndIf}
+  StrCpy $5 0
+  StrCpy $6 0
+  System::Alloc ${BIUM_BITMAP_STRUCT_SIZE}
+  Pop $1
+  ${If} $1 P<> 0
+    System::Call 'gdi32::GetObject(p r4, i ${BIUM_BITMAP_STRUCT_SIZE}, p r1) i .r7'
+    ${If} $7 = ${BIUM_BITMAP_STRUCT_SIZE}
+      System::Call '*$1(i, i .r5, i .r6)'
+    ${EndIf}
+    System::Free $1
+  ${EndIf}
+  ${If} $5 <= 0
+  ${OrIf} $6 <= 0
+    Goto done
+  ${EndIf}
+
+  ; 비율을 지키며 칸을 채우도록 원본에서 가져올 영역(x $R2, y $R3, 너비 $R4, 높이 $R5)을 정한다.
+  IntOp $R0 $2 * $6
+  IntOp $R1 $3 * $5
+  ${If} $R0 > $R1 ; 칸이 원본보다 가로로 넓다: 위아래를 자른다
+    StrCpy $R4 $5
+    IntOp $R5 $3 * $5
+    IntOp $R5 $R5 / $2
+    StrCpy $R2 0
+    IntOp $R3 $6 - $R5
+    IntOp $R3 $R3 / 2
+  ${Else} ; 칸이 세로로 길다: 좌우를 자른다
+    StrCpy $R5 $6
+    IntOp $R4 $2 * $6
+    IntOp $R4 $R4 / $3
+    StrCpy $R3 0
+    IntOp $R2 $5 - $R4
+    IntOp $R2 $R2 / 2
+  ${EndIf}
+  ${If} $R4 <= 0
+  ${OrIf} $R5 <= 0
+    Goto done
+  ${EndIf}
+
+  ; 알파 채널이 없는 24비트 DIB에 HALFTONE(면적 평균)으로 줄여 그린다.
+  System::Call 'user32::GetDC(p 0) p .r7'
+  ${If} $7 P= 0
+    Goto done
+  ${EndIf}
+  System::Call 'gdi32::CreateCompatibleDC(p r7) p .r8'
+  System::Call 'gdi32::CreateCompatibleDC(p r7) p .R6'
+  System::Call 'user32::ReleaseDC(p 0, p r7)'
+  ${If} $8 P= 0
+  ${OrIf} $R6 P= 0
+    Goto done
+  ${EndIf}
+  System::Alloc 44 ; BITMAPINFO
+  Pop $1
+  ${If} $1 P= 0
+    Goto done
+  ${EndIf}
+  System::Call '*$1(i 40, i r2, i r3, &i2 1, &i2 24, i 0, i 0, i 0, i 0, i 0, i 0)'
+  System::Call 'gdi32::CreateDIBSection(p R6, p r1, i 0, *p .r7, p 0, i 0) p .R8'
+  System::Free $1
+  ${If} $R8 P= 0
+    Goto done
+  ${EndIf}
+  System::Call 'gdi32::SelectObject(p r8, p r4) p .R0'
+  System::Call 'gdi32::SelectObject(p R6, p R8) p .R1'
+  StrCpy $7 0 ; 그리기 성공 여부
+  ${If} $R0 P<> 0
+  ${AndIf} $R1 P<> 0
+    System::Call 'gdi32::SetStretchBltMode(p R6, i 4) i .r1' ; HALFTONE
+    ${If} $1 <> 0
+      System::Call 'gdi32::SetBrushOrgEx(p R6, i 0, i 0, p 0) i .r1'
+      ${If} $1 <> 0
+        System::Call 'gdi32::StretchBlt(p R6, i 0, i 0, i r2, i r3, p r8, i R2, i R3, i R4, i R5, i 0x00CC0020) i .r7' ; SRCCOPY
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R0 P<> 0
+    System::Call 'gdi32::SelectObject(p r8, p R0)'
+  ${EndIf}
+  ${If} $R1 P<> 0
+    System::Call 'gdi32::SelectObject(p R6, p R1)'
+  ${EndIf}
+  ${If} $7 = 0
+    Goto done
+  ${EndIf}
+
+  ; 칸에 붙이고(STM_SETIMAGE), 실제로 붙었는지 확인(STM_GETIMAGE)한 뒤에만 이전 비트맵을 지운다.
+  SendMessage $0 0x0172 0 $R8 $1
+  SendMessage $0 0x0173 0 0 $7
+  ${If} $7 P= $R8
+    ${If} $1 P<> 0
+    ${AndIf} $1 P<> $R8
+      System::Call 'gdi32::DeleteObject(p r1)'
+    ${EndIf}
+    StrCpy $R9 $R8
+    StrCpy $R8 0 ; 이제 칸이 가진다
+  ${EndIf}
+
+  done:
+  ; DC를 먼저 지운다. 비트맵이 DC에 선택된 채로 남아 있으면 DeleteObject가 실패한다.
+  ${If} $8 P<> 0
+    System::Call 'gdi32::DeleteDC(p r8)'
+  ${EndIf}
+  ${If} $R6 P<> 0
+    System::Call 'gdi32::DeleteDC(p R6)'
+  ${EndIf}
+  ${If} $R8 P<> 0
+    System::Call 'gdi32::DeleteObject(p R8)'
+  ${EndIf}
+  ${If} $4 P<> 0
+    System::Call 'gdi32::DeleteObject(p r4)'
+  ${EndIf}
+  Push $R9
+  System::Store "L"
+FunctionEnd
+
+!macroend
+!insertmacro BIUM_DEFINE_FIT_IMAGE ""
+!insertmacro BIUM_DEFINE_FIT_IMAGE "un."
+
+; 머리 이미지(컨트롤 ID 1046)는 창이 처음 뜰 때 한 번 다시 그리고, 창이 닫힐 때 지운다.
+; .onGUIEnd/un.onGUIEnd를 여기서 정의하므로, installer_hooks에서 같은 함수를 정의하면 안 된다.
+Var BiumHeaderBitmap
+Var BiumUnHeaderBitmap
+Function BiumGuiInit
+  Push $0
+  GetDlgItem $0 $HWNDPARENT 1046
+  Push $0
+  Push "$PLUGINSDIR\modern-header.bmp"
+  Call BiumFitImage
+  Pop $BiumHeaderBitmap
+  ${If} $BiumHeaderBitmap P= 0 ; 다시 그리지 못했으면 칸에 남은 기본 이미지를 창이 닫힐 때 지운다
+    SendMessage $0 0x0173 0 0 $BiumHeaderBitmap ; STM_GETIMAGE
+  ${EndIf}
+  Pop $0
+FunctionEnd
+Function un.BiumGuiInit
+  Push $0
+  GetDlgItem $0 $HWNDPARENT 1046
+  Push $0
+  Push "$PLUGINSDIR\modern-header.bmp"
+  Call un.BiumFitImage
+  Pop $BiumUnHeaderBitmap
+  ${If} $BiumUnHeaderBitmap P= 0 ; 다시 그리지 못했으면 칸에 남은 기본 이미지를 창이 닫힐 때 지운다
+    SendMessage $0 0x0173 0 0 $BiumUnHeaderBitmap ; STM_GETIMAGE
+  ${EndIf}
+  Pop $0
+FunctionEnd
+Function .onGUIEnd
+  ${If} $BiumHeaderBitmap P<> 0
+    System::Call 'gdi32::DeleteObject(p $BiumHeaderBitmap)'
+  ${EndIf}
+FunctionEnd
+Function un.onGUIEnd
+  ${If} $BiumUnHeaderBitmap P<> 0
+    System::Call 'gdi32::DeleteObject(p $BiumUnHeaderBitmap)'
+  ${EndIf}
+FunctionEnd
+
+; 옆 이미지: 환영·마침 화면이 보이기 직전에 다시 그린다. MUI가 화면을 떠날 때 지우는 핸들도 새것으로 바꾼다.
+Function BiumWelcomeShow
+  Push $0
+  Push $mui.WelcomePage.Image
+  Push "$PLUGINSDIR\modern-wizard.bmp"
+  Call BiumFitImage
+  Pop $0
+  ${If} $0 P<> 0
+    StrCpy $mui.WelcomePage.Image.Bitmap $0
+  ${EndIf}
+  Pop $0
+FunctionEnd
+
+Function BiumFinishShow
+  Push $0
+  Push $mui.FinishPage.Image
+  Push "$PLUGINSDIR\modern-wizard.bmp"
+  Call BiumFitImage
+  Pop $0
+  ${If} $0 P<> 0
+    StrCpy $mui.FinishPage.Image.Bitmap $0
+  ${EndIf}
+  Pop $0
 FunctionEnd
 
 ; Uninstaller Pages

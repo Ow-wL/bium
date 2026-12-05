@@ -1,0 +1,104 @@
+/*
+ * 디자인 기초(v0.1.1): 화면 전체가 공유하는 값.
+ * 색은 로고(남색 #14213D, 민트 #2EC4A6, 연민트 #A7F0DF)에서 가져왔다.
+ * 바탕과 글자는 중립 회색으로 두고, 민트는 막대·아이콘·포커스처럼 눈길이 가야 하는 곳에만 쓴다.
+ * 컴포넌트는 아래 "용도" 변수만 쓴다. 색 값을 직접 쓰지 않아야 테마를 한 곳에서 바꿀 수 있다.
+ * 밝은·어두운 테마는 Windows 설정(prefers-color-scheme)을 따른다.
+ */
+:root {
+  color-scheme: light dark;
+
+  /* 로고 색 */
+  --brand-navy: #14213d;
+  --brand-mint: #2ec4a6;
+  --brand-mint-light: #a7f0df;
+
+  /* 용도: 바탕과 면 */
+  --color-bg: #f5f6f8;
+  --color-surface: #ffffff;
+  --color-surface-hover: #f3f5f7;
+  --color-border: #e6e9ed;
+  --color-border-strong: #d3d8de;
+
+  /* 용도: 글자 */
+  --color-text: #141b2d;
+  --color-text-muted: #667085;
+  --color-text-subtle: #98a2b3;
+
+  /* 용도: 강조. 주 버튼은 남색, 막대·아이콘·포커스는 민트 */
+  --color-primary: var(--brand-navy);
+  --color-primary-hover: #22325a;
+  --color-on-primary: #ffffff;
+  --color-accent: var(--brand-mint);
+  --color-accent-soft: #e5f8f3;
+  --color-accent-text: #0f8a72;
+  --color-focus: rgba(46, 196, 166, 0.45);
+
+  /* 용도: 알림(일부만 집계 등) */
+  --color-warning-bg: #fff8eb;
+  --color-warning-border: #f3dcae;
+  --color-warning-text: #8a5300;
+
+  /* 글꼴: Pretendard(앱에 포함). 불러오지 못하면 Windows 기본 글꼴 */
+  --font-sans: "Pretendard Variable", Pretendard, "Segoe UI", "Malgun Gothic", sans-serif;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 16px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+  --text-2xl: 28px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-strong: 600;
+  --weight-bold: 700;
+  /* 큰 글자는 자간을 살짝 좁혀야 단단해 보인다 */
+  --tracking-tight: -0.02em;
+
+  /* 간격(4px 단위) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  /* 모서리, 그림자 */
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-pill: 999px;
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.04);
+  --shadow-button: 0 1px 2px rgba(20, 33, 61, 0.18);
+
+  /* 목록 행 높이는 FolderList.tsx의 ROW_HEIGHT와 같아야 한다 */
+  --row-height: 40px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #0d1321;
+    --color-surface: #141c2e;
+    --color-surface-hover: #1a2438;
+    --color-border: #222e45;
+    --color-border-strong: #2f3d5a;
+
+    --color-text: #e8ecf3;
+    --color-text-muted: #95a1b5;
+    --color-text-subtle: #6b778c;
+
+    /* 어두운 바탕에서는 남색 버튼이 묻혀서 민트를 주 버튼으로 쓴다 */
+    --color-primary: var(--brand-mint);
+    --color-primary-hover: #4fd6bb;
+    --color-on-primary: var(--brand-navy);
+    --color-accent-soft: #12322f;
+    --color-accent-text: #6fe0c8;
+
+    --color-warning-bg: #2a2114;
+    --color-warning-border: #4d3a18;
+    --color-warning-text: #f2cf8c;
+
+    --shadow-card: none;
+    --shadow-button: none;
+  }
+}

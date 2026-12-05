@@ -7,6 +7,9 @@ import { FolderList } from "./FolderList";
 import { SkippedList } from "./SkippedList";
 import { scanErrorKey } from "./messages";
 import type { ErrorInfo, NodeId, ScanId, ScanSummary } from "./api";
+import logoUrl from "../../assets/logo.svg";
+
+type ScanState = ReturnType<typeof useScan>["state"];
 
 export function ScanPanel() {
   const { t } = useTranslation();
@@ -20,20 +23,45 @@ export function ScanPanel() {
     }
   }
 
+  // 처음 화면은 소개와 큰 시작 버튼, 스캔을 시작한 뒤에는 제목과 버튼 한 줄로 바뀐다.
+  if (state.phase === "idle") {
+    return (
+      <section className="scan-panel is-idle">
+        <div className="hero">
+          <img src={logoUrl} alt="" width={64} height={64} />
+          <h2 className="hero-title">{t("app.tagline")}</h2>
+          <p className="muted">{t("scan.idleHint")}</p>
+          <button type="button" className="btn btn-primary btn-lg" onClick={pickAndScan}>
+            {t("scan.pick")}
+          </button>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="scan-panel">
-      <div className="scan-actions">
-        <button type="button" onClick={pickAndScan} disabled={running}>
-          {t("scan.pick")}
-        </button>
-        {running && (
-          <button type="button" onClick={cancel} disabled={state.scanId === null || state.cancelling}>
-            {state.cancelling ? t("scan.cancelling") : t("scan.cancel")}
+      <div className="toolbar">
+        <div className="toolbar-title">
+          <ToolbarTitle state={state} />
+        </div>
+        <div className="toolbar-actions">
+          {running && (
+            <button
+              type="button"
+              className="btn"
+              onClick={cancel}
+              disabled={state.scanId === null || state.cancelling}
+            >
+              {state.cancelling ? t("scan.cancelling") : t("scan.cancel")}
+            </button>
+          )}
+          <button type="button" className="btn btn-primary" onClick={pickAndScan} disabled={running}>
+            {t("scan.pick")}
           </button>
-        )}
+        </div>
       </div>
 
-      {state.phase === "idle" && <p className="muted">{t("scan.idleHint")}</p>}
       {state.phase === "running" && <RunningView state={state} />}
       {state.phase === "finished" && (
         // 스캔이 바뀌면 key가 바뀌어 보고 있던 폴더 위치도 처음(루트)으로 돌아간다.
@@ -44,20 +72,46 @@ export function ScanPanel() {
   );
 }
 
-function RunningView({ state }: { state: Extract<ReturnType<typeof useScan>["state"], { phase: "running" }> }) {
+/** 도구 줄 왼쪽: 스캔 중이면 대상 경로, 끝났으면 "스캔 결과"와 경로. */
+function ToolbarTitle({ state }: { state: ScanState }) {
+  const { t } = useTranslation();
+  if (state.phase === "running" && state.rootPath) {
+    return (
+      <h2 className="running" title={state.rootPath}>
+        {t("scan.running", { path: state.rootPath })}
+      </h2>
+    );
+  }
+  if (state.phase === "finished") {
+    return (
+      <>
+        <h2>{t("scan.resultTitle")}</h2>
+        <span className="path" title={state.summary.rootPath}>
+          {state.summary.rootPath}
+        </span>
+      </>
+    );
+  }
+  return null;
+}
+
+function RunningView({ state }: { state: Extract<ScanState, { phase: "running" }> }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en";
 
   if (!state.live) {
-    return <p role="status">{t("scan.runningDetached")}</p>;
+    return (
+      <p role="status" className="card">
+        {t("scan.runningDetached")}
+      </p>
+    );
   }
   const total = state.estimatedTotalBytes;
   // 어림값이라 실제 합계가 사용량을 넘을 수 있다. 끝나기 전에는 99%에서 멈춘다.
   const ratio = total !== null && total > 0 ? Math.min(state.bytesScanned / total, MAX_RUNNING_RATIO) : null;
 
   return (
-    <div role="status" className="scan-running">
-      {state.rootPath && <p className="path">{t("scan.running", { path: state.rootPath })}</p>}
+    <div role="status" className="card scan-running">
       {ratio !== null && total !== null && (
         <div className="scan-progress">
           <progress value={ratio} max={1} aria-label={t("scan.progressLabel")} />
@@ -70,9 +124,15 @@ function RunningView({ state }: { state: Extract<ReturnType<typeof useScan>["sta
           </p>
         </div>
       )}
-      <p>{t("scan.filesScanned", { n: formatNumber(state.filesScanned, locale) })}</p>
-      {state.startedAt !== null && <Elapsed since={state.startedAt} />}
-      {state.currentDir && <p className="path muted">{state.currentDir}</p>}
+      <div className="running-meta">
+        <p>{t("scan.filesScanned", { n: formatNumber(state.filesScanned, locale) })}</p>
+        {state.startedAt !== null && <Elapsed since={state.startedAt} />}
+      </div>
+      {state.currentDir && (
+        <p className="current-dir" title={state.currentDir}>
+          {state.currentDir}
+        </p>
+      )}
     </div>
   );
 }
@@ -97,33 +157,36 @@ function ScanResult({ scanId, summary }: { scanId: ScanId; summary: ScanSummary 
 
   return (
     <>
-      <SummaryView summary={summary} />
-      {summary.skippedCount > 0 && <SkippedList scanId={scanId} count={summary.skippedCount} />}
+      <SummaryView scanId={scanId} summary={summary} />
       {/* 폴더를 바꾸면 key가 바뀌어 목록이 새로 만들어지고 스크롤도 맨 위로 간다. */}
       <FolderList key={folderId ?? "root"} scanId={scanId} folderId={folderId} onOpenFolder={setFolderId} />
     </>
   );
 }
 
-function SummaryView({ summary }: { summary: ScanSummary }) {
+function SummaryView({ scanId, summary }: { scanId: ScanId; summary: ScanSummary }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en";
 
   return (
-    <div className="scan-summary">
-      <h2>{t("scan.resultTitle")}</h2>
-      <dl>
-        <dt>{t("scan.totalSize")}</dt>
-        <dd>{formatBytes(summary.totalSize, locale)}</dd>
-        <dt>{t("scan.fileCount")}</dt>
-        <dd>{formatNumber(summary.fileCount, locale)}</dd>
+    <div className="card scan-summary">
+      <dl className="stats">
+        <div className="stat">
+          <dt>{t("scan.totalSize")}</dt>
+          <dd>{formatBytes(summary.totalSize, locale)}</dd>
+        </div>
+        <div className="stat">
+          <dt>{t("scan.fileCount")}</dt>
+          <dd>{formatNumber(summary.fileCount, locale)}</dd>
+        </div>
       </dl>
       {summary.cancelled ? (
         <p className="notice">{t("scan.partialCancelled")}</p>
       ) : summary.partial ? (
         <p className="notice">{t("scan.partialSkipped", { n: formatNumber(summary.skippedCount, locale) })}</p>
       ) : null}
-      <p className="muted">{t("scan.logicalSizeNote")}</p>
+      {summary.skippedCount > 0 && <SkippedList scanId={scanId} count={summary.skippedCount} />}
+      <p className="note">{t("scan.logicalSizeNote")}</p>
     </div>
   );
 }

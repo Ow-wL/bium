@@ -4,9 +4,10 @@ import { formatBytes, formatNumber, formatPercent } from "../../lib/format";
 import type { NodeId, NodeInfo, ScanId } from "./api";
 import { listErrorKey } from "./messages";
 import { useChildPages } from "./useChildPages";
+import { FileIcon, FolderIcon, LinkIcon } from "../../components/icons";
 
-/** 행 높이(px). 모든 행이 같은 높이여야 스크롤 위치로 보이는 행을 계산할 수 있다. */
-const ROW_HEIGHT = 32;
+/** 행 높이(px). 모든 행이 같은 높이여야 스크롤 위치로 보이는 행을 계산할 수 있다. CSS의 --row-height와 같다. */
+const ROW_HEIGHT = 40;
 /** 보이는 범위 위아래로 미리 그려 둘 행 수. 빠르게 스크롤할 때 빈칸이 덜 보인다. */
 const OVERSCAN = 10;
 
@@ -72,14 +73,18 @@ export function FolderList({ scanId, folderId, onOpenFolder }: FolderListProps) 
   }
 
   return (
-    <div className="folder-list">
+    <div className="card folder-list">
       {header && (
         <nav className="breadcrumb" aria-label={t("list.location")}>
           {header.breadcrumb.map((crumb, index) => {
             const isCurrent = index === header.breadcrumb.length - 1;
             return (
               <span key={crumb.id}>
-                {index > 0 && <span className="muted"> › </span>}
+                {index > 0 && (
+                  <span className="separator" aria-hidden="true">
+                    {" › "}
+                  </span>
+                )}
                 {isCurrent ? (
                   <strong aria-current="location">{crumb.name}</strong>
                 ) : (
@@ -90,15 +95,14 @@ export function FolderList({ scanId, folderId, onOpenFolder }: FolderListProps) 
               </span>
             );
           })}
-          <span className="muted">
-            {" "}
-            · {formatBytes(header.parent.size, locale)} · {t("list.itemCount", { n: formatNumber(total, locale) })}
+          <span className="breadcrumb-meta">
+            {formatBytes(header.parent.size, locale)} · {t("list.itemCount", { n: formatNumber(total, locale) })}
           </span>
         </nav>
       )}
       {parent?.incomplete && total > 0 && <p className="notice">{t("list.incompleteNotice")}</p>}
       {header && total === 0 && (
-        <p className="muted">{parent?.incomplete ? t("list.emptyIncomplete") : t("list.empty")}</p>
+        <p className="muted empty">{parent?.incomplete ? t("list.emptyIncomplete") : t("list.empty")}</p>
       )}
 
       <div className="folder-row folder-row-head" role="row">
@@ -140,11 +144,13 @@ function RowContent({
       <span className="cell-name" title={item.name}>
         {item.kind === "dir" ? (
           <button type="button" className="link-button" onClick={() => onOpenFolder(item.id)}>
-            📁 {item.name}
+            <FolderIcon />
+            <span className="label">{item.name}</span>
           </button>
         ) : (
-          <span>
-            {item.kind === "link" ? "🔗" : "📄"} {item.name}
+          <span className="item-name">
+            {item.kind === "link" ? <LinkIcon /> : <FileIcon />}
+            <span className="label">{item.name}</span>
           </span>
         )}
         {item.incomplete && <span className="badge">{t("list.badgeIncomplete")}</span>}

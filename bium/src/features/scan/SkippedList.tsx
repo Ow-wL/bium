@@ -46,7 +46,7 @@ export function SkippedList({ scanId, count }: { scanId: ScanId; count: number }
           </ul>
           {total > PAGE_SIZE && (
             <div className="pager">
-              <button type="button" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>
+              <button type="button" className="btn" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>
                 {t("skipped.prev")}
               </button>
               <span className="muted">
@@ -56,7 +56,7 @@ export function SkippedList({ scanId, count }: { scanId: ScanId; count: number }
                   total: formatNumber(total, locale),
                 })}
               </span>
-              <button type="button" disabled={to >= total} onClick={() => setOffset(offset + PAGE_SIZE)}>
+              <button type="button" className="btn" disabled={to >= total} onClick={() => setOffset(offset + PAGE_SIZE)}>
                 {t("skipped.next")}
               </button>
             </div>
