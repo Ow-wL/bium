@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Bium 로고 (시안 B "ㅂ 그릇", 2026-12-06 확정): '비움'의 첫 글자 ㅂ을 위가 열린 그릇으로. 아래 칸만 차 있고 위는 비어 있다 -->
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="#F5FAF8" stroke="#D3E6E0" stroke-width="8"/>
+  <path d="M272 500 H752 V728 Q752 816 664 816 H360 Q272 816 272 728 Z" fill="#A7F0DF"/>
+  <g fill="none" stroke="#14213D" stroke-width="116" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M272 210 V728 Q272 816 360 816 H664 Q752 816 752 728 V210"/>
+    <path d="M272 500 H752"/>
+  </g>
+</svg>

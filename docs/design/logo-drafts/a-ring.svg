@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- 시안 A "비워지는 원": 디스크 사용량 고리에서 한 조각이 떨어져 나가며 공간이 생긴다 -->
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="#14213D"/>
+  <circle cx="512" cy="512" r="270" fill="none" stroke="#2EC4A6" stroke-width="112"
+          stroke-linecap="round" stroke-dasharray="1272 425" transform="rotate(270 512 512)"/>
+  <circle cx="512" cy="512" r="270" fill="none" stroke="#A7F0DF" stroke-width="112"
+          stroke-linecap="round" stroke-dasharray="141 1556"
+          transform="translate(-57 -57) rotate(210 512 512)"/>
+</svg>

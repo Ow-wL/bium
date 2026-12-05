@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- 시안 C "비워진 칸": 트리맵(v0.2)처럼 나뉜 블록 중 한 칸이 비워져 있다 -->
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="#14213D"/>
+  <rect x="200" y="200" width="360" height="624" rx="40" fill="#2EC4A6"/>
+  <rect x="596" y="212" width="216" height="264" rx="30" fill="none" stroke="#A7F0DF"
+        stroke-width="24" stroke-dasharray="46 34" stroke-linecap="round"/>
+  <rect x="584" y="512" width="240" height="144" rx="32" fill="#23A58C"/>
+  <rect x="584" y="680" width="240" height="144" rx="32" fill="#A7F0DF"/>
+</svg>

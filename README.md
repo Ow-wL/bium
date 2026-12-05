@@ -1,4 +1,4 @@
-# 비움 (Bium)
+# <img src="docs/design/logo/bium-logo.svg" alt="" width="40" align="top"> 비움 (Bium)
 
 PC 저장 공간을 빠르게 파악하고, 안전하게 비우는 Windows 디스크 정리 도구입니다.
 
@@ -6,7 +6,7 @@ A Windows disk cleaner that shows what fills your PC and frees space safely. (En
 
 > 지금은 **v0.1**(읽기 전용)입니다. 폴더를 스캔해 용량을 보여주기만 하고, 파일을 지우는 기능은 아직 없습니다.
 
-<!-- 스크린샷: docs/images/ 에 추가 예정 -->
+![C:\Program Files를 스캔한 결과 화면: 총 용량, 파일 수, 크기순 폴더 목록](docs/images/scan-result.png)
 
 ## 할 수 있는 일 (v0.1)
 
@@ -37,8 +37,8 @@ A Windows disk cleaner that shows what fills your PC and frees space safely. (En
 
 Windows 설정 → 앱(또는 제어판의 프로그램 제거)에서 **Bium**을 제거합니다.
 
-- Windows 설정·제어판에서 제거하거나 설치 폴더의 `uninstall.exe`를 직접 실행하면, 제거 화면의 **Delete the application data**(앱 데이터 삭제)가 미리 체크되어 있습니다(설치·제거 화면은 영어입니다). 켜 둔 채 제거하면 설치 폴더, 앱 데이터 폴더(`%LOCALAPPDATA%\io.github.ow-wl.bium`, 있으면 `%APPDATA%\io.github.ow-wl.bium`도), 시작 메뉴 바로가기, 제어판 항목이 모두 사라집니다. 앱 데이터 폴더는 휴지통을 거치지 않고 바로 지워집니다. 남기고 싶으면 체크를 끄면 됩니다.
-- 설치 프로그램 안에서 이전 버전을 제거할 때(새 버전 설치의 "Uninstall before installing", 같은 버전 재설치 화면의 "Uninstall")는 체크가 꺼진 채로 시작해 앱 데이터를 남기는 것이 기본입니다.
+- Windows 설정·제어판에서 제거하거나 설치 폴더의 `uninstall.exe`를 직접 실행하면, 제거 화면의 **애플리케이션 데이터 삭제하기**(영어 화면에서는 "Delete the application data")가 미리 체크되어 있습니다. 설치·제거 화면은 Windows 표시 언어에 따라 한국어 또는 영어로 나옵니다. 켜 둔 채 제거하면 설치 폴더, 앱 데이터 폴더(`%LOCALAPPDATA%\io.github.ow-wl.bium`, 있으면 `%APPDATA%\io.github.ow-wl.bium`도), 시작 메뉴 바로가기, 제어판 항목이 모두 사라집니다. 앱 데이터 폴더는 휴지통을 거치지 않고 바로 지워집니다. 남기고 싶으면 체크를 끄면 됩니다.
+- 설치 프로그램 안에서 이전 버전을 제거할 때(새 버전 설치의 "설치하기 전에 제거하기", 같은 버전 재설치 화면의 "Bium 제거하기")는 체크가 꺼진 채로 시작해 앱 데이터를 남기는 것이 기본입니다.
 - 명령줄로 조용히 제거할 때(`uninstall.exe /S`)는 앱 데이터를 남기고, `/DELETEAPPDATA`를 함께 주면 지웁니다.
 - 백그라운드 서비스나 시작 프로그램은 등록하지 않습니다.
 
@@ -69,6 +69,7 @@ Windows 설정 → 앱(또는 제어판의 프로그램 제거)에서 **Bium**�
 - [Tauri 2](https://tauri.app/) + Rust: 스캔, 집계, 조회
 - React + TypeScript + Vite: 화면
 - react-i18next: 한국어·영어
+- 글꼴: [Pretendard](https://github.com/orioncactus/pretendard) 1.3.9(앱에 포함)
 
 구조와 설계 결정의 이유는 [docs/PROGRESS.md](docs/PROGRESS.md)와 [docs/SPEC.md](docs/SPEC.md)의 결정 기록에 정리했습니다.
 
@@ -89,6 +90,8 @@ npm run tauri build    # 설치 파일 빌드 (src-tauri/target/release/bundle/n
 
 [MIT](LICENSE)
 
+앱에 포함한 Pretendard 글꼴은 SIL Open Font License 1.1을 따릅니다. 전문은 [`bium/src-tauri/licenses/Pretendard-OFL.txt`](bium/src-tauri/licenses/Pretendard-OFL.txt)에 있고, 설치 폴더의 `licenses\`에도 함께 설치됩니다.
+
 설치 스크립트 템플릿(`bium/src-tauri/windows/installer.nsi`)은 Tauri의 기본 템플릿을 고친 것이며, 원본의 MIT 라이선스 고지를 [`bium/src-tauri/windows/LICENSE-tauri-MIT`](bium/src-tauri/windows/LICENSE-tauri-MIT)에 함께 둡니다.
 
 ## English summary
@@ -98,4 +101,5 @@ Bium is a Windows disk cleaner built with Tauri 2, Rust, and React. **v0.1 is re
 - Install: download `Bium_<version>_x64-setup.exe` from Releases. It installs per user without admin rights. The installer is not code-signed, so SmartScreen may warn you: choose **More info** → **Run anyway**, or build from source.
 - Uninstall: Windows Settings → Apps → Bium. "Delete the application data" is pre-checked when you uninstall from Windows Settings or run `uninstall.exe`, so everything the app created is removed, and the data folder is deleted permanently, not moved to the Recycle Bin (uncheck it to keep your data). Uninstalls started from inside the installer, such as upgrades, keep app data by default.
 - Performance: about 37–115 seconds for 2.45 million entries on an NVMe SSD (parallel directory reading with up to 8 threads; timing varies a lot between runs), about 600 MiB peak memory for the whole app.
-- License: MIT.
+- License: MIT. The bundled Pretendard font is under the SIL Open Font License 1.1 (`bium/src-tauri/licenses/Pretendard-OFL.txt`, also installed under `licenses\`).
+- The installer and uninstaller follow the Windows display language (Korean or English).
