@@ -1,5 +1,6 @@
 # 태그(v0.1.0 같은 형식)를 푸시하면 테스트 후 Windows 설치 파일을 만들어 GitHub Releases에 "초안"으로 올린다.
 # 초안은 공개되지 않는다. 내용을 확인한 뒤 GitHub에서 직접 공개(Publish)한다.
+# 공개하는 순간 설치된 앱들이 새 버전 알림을 받는다(앱 안 자동 업데이트).
 name: release
 
 on:
@@ -58,9 +59,14 @@ jobs:
         run: cargo test --locked
 
       - name: Build and upload installer
+        id: tauri
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1 (action-v1.0.0)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 자동 업데이트(v0.1.2): 설치 파일에 서명(.sig)해 latest.json에 넣는다. 앱은 공개 키로 이 서명을 검증한다.
+          # 개인 키와 비밀번호는 저장소 Secrets에만 있다. 없으면 빌드가 실패한다.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: bium
           tagName: ${{ github.ref_name }}
@@ -73,4 +79,44 @@ jobs:
             The installer is not code-signed, so Windows SmartScreen may show a warning. See the README for details.
           releaseDraft: true
           prerelease: false
-          uploadUpdaterJson: false
+          # 앱이 확인하는 latest.json(새 버전 번호, 설치 파일 주소, 서명)을 함께 올린다.
+          # 초안 상태에서는 /releases/latest/가 가리키지 않으므로, 공개해야 기존 설치본이 업데이트를 받는다.
+          uploadUpdaterJson: true
+
+      # latest.json이 빠지거나 틀리면 빌드는 성공해도 설치된 앱이 업데이트를 받지 못한다(서명 파일을 못 찾으면
+      # 액션은 경고만 남기고 latest.json을 건너뛴다). 초안을 공개하기 전에 여기서 멈추게 한다.
+      # 초안은 태그로 찾을 수 없어 액션이 돌려준 릴리즈 번호로 내려받는다.
+      - name: Check updater manifest
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.tauri.outputs.releaseId }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $tag = $env:GITHUB_REF_NAME
+          $assets = gh api "repos/$repo/releases/$env:RELEASE_ID/assets" | ConvertFrom-Json
+          $manifestAsset = $assets | Where-Object name -eq 'latest.json'
+          if (-not $manifestAsset) { throw 'latest.json was not uploaded' }
+          $json = gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$($manifestAsset.id)"
+          $manifest = ($json -join "`n") | ConvertFrom-Json
+          $version = $manifest.version.TrimStart('v')
+          if (-not [string]::Equals("v$version", $tag, [StringComparison]::Ordinal)) { throw "latest.json version $($manifest.version) does not match $tag" }
+          foreach ($key in @('windows-x86_64', 'windows-x86_64-nsis')) {
+            $entry = $manifest.platforms.$key
+            if (-not $entry) { throw "latest.json has no $key entry" }
+            if (-not $entry.signature) { throw "$key has no signature" }
+            # 액션은 설치 파일 주소를 API 자산 주소(.../releases/assets/<번호>)로 넣는다. 초안의 내려받기 주소는
+            # 공개 전에 "untagged-..."라서 쓸 수 없기 때문이다. updater는 application/octet-stream으로 받는다.
+            $prefix = "https://api.github.com/repos/$repo/releases/assets/"
+            if (-not $entry.url.StartsWith($prefix, [StringComparison]::Ordinal)) { throw "$key url is not an asset of this repository: $($entry.url)" }
+            $assetId = $entry.url.Substring($prefix.Length)
+            $installer = $assets | Where-Object { "$($_.id)" -eq $assetId }
+            if (-not $installer) { throw "$key url is not an asset of this release: $($entry.url)" }
+            if (-not $installer.name.EndsWith('-setup.exe', [StringComparison]::Ordinal)) { throw "$key points to $($installer.name), not the NSIS installer" }
+            # 서명은 설치 파일과 함께 올라간 .sig 파일 내용과 같아야 한다.
+            $sigAsset = $assets | Where-Object name -eq "$($installer.name).sig"
+            if (-not $sigAsset) { throw "$($installer.name).sig is not in the release" }
+            $sig = (gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$($sigAsset.id)") -join "`n"
+            if ($sig.Trim() -cne $entry.signature.Trim()) { throw "$key signature differs from $($sigAsset.name)" }
+          }
+          "latest.json OK: version $($manifest.version)"
