@@ -46,12 +46,13 @@ Windows 설정 → 앱(또는 제어판의 프로그램 제거)에서 **Bium**�
 
 측정 환경: Windows 11, 16 논리 코어, NVMe SSD, Defender 실시간 보호 켜짐, 일반 사용자 권한, release 빌드.
 
-| 대상 | 항목 수 | 스캔 시간 | 스캔 데이터 최대 메모리 |
+| 대상 | 항목 수 | 스캔 시간 | 앱 전체 최대 메모리 |
 |---|---|---|---|
-| C: 드라이브 전체 | 약 240만 개(폴더 41만, 파일 200만) | 약 37초 | 약 350 MiB |
+| C: 드라이브 전체 | 약 245만 개(폴더 41만, 파일 204만) | 약 37 ~ 115초 | 약 600 MiB |
 
-- 시간의 대부분은 Windows가 폴더 목록을 만들어 주는 작업입니다. 그래서 폴더 읽기를 여러 스레드(최대 8개)로 나눠, 한 스레드일 때(약 129초)보다 약 3.5배 빨라졌습니다.
-- 같은 조건에서도 실행마다 시간이 꽤 달라질 수 있습니다. 메모리는 스캔 결과 자체의 측정값이며, 화면(WebView)을 포함한 앱 전체 메모리는 아직 측정하지 않았습니다.
+- 시간의 대부분은 Windows가 폴더 목록을 만들어 주는 작업입니다. 그래서 폴더 읽기를 여러 스레드(최대 8개)로 나눴습니다. 같은 시기에 잰 한 스레드 스캔(약 129초)보다 약 3.5배 빨랐습니다(37초).
+- 같은 PC에서도 날과 실행에 따라 시간이 3배까지 달라졌습니다(37초, 107초, 114초 등). 원인은 아직 확인하지 못했습니다.
+- 메모리는 Private Bytes 합계입니다. 앱 본체(bium.exe)가 약 400 MiB(스캔 결과 포함), 화면을 그리는 WebView2 프로세스들이 약 200 MiB입니다. 스캔 전 대기 상태는 약 175 MiB입니다.
 - 측정 방법과 기록은 [docs/PROGRESS.md](docs/PROGRESS.md)의 "성능 측정"에 있습니다.
 
 ## 안전 원칙
@@ -96,5 +97,5 @@ Bium is a Windows disk cleaner built with Tauri 2, Rust, and React. **v0.1 is re
 
 - Install: download `Bium_<version>_x64-setup.exe` from Releases. It installs per user without admin rights. The installer is not code-signed, so SmartScreen may warn you: choose **More info** → **Run anyway**, or build from source.
 - Uninstall: Windows Settings → Apps → Bium. "Delete the application data" is pre-checked when you uninstall from Windows Settings or run `uninstall.exe`, so everything the app created is removed, and the data folder is deleted permanently, not moved to the Recycle Bin (uncheck it to keep your data). Uninstalls started from inside the installer, such as upgrades, keep app data by default.
-- Performance: about 37 seconds for 2.4 million entries on an NVMe SSD (parallel directory reading with up to 8 threads).
+- Performance: about 37–115 seconds for 2.45 million entries on an NVMe SSD (parallel directory reading with up to 8 threads; timing varies a lot between runs), about 600 MiB peak memory for the whole app.
 - License: MIT.
