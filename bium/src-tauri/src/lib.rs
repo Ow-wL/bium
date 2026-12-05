@@ -1,6 +1,11 @@
 mod commands;
 mod scan;
 
+/// 성능 측정 도구용. `--features bench`일 때만 존재하며 앱에는 포함되지 않는다.
+#[cfg(feature = "bench")]
+#[doc(hidden)]
+pub use scan::bench;
+
 use scan::service::ScanService;
 use std::sync::Arc;
 
