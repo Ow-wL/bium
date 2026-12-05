@@ -4,7 +4,7 @@ PC 저장 공간을 빠르게 파악하고, 안전하게 비우는 Windows 디�
 
 A Windows disk cleaner that shows what fills your PC and frees space safely. (English summary at the bottom.)
 
-> 지금은 **v0.1**(읽기 전용)입니다. 폴더를 스캔해 용량을 보여주기만 하고, 파일을 지우는 기능은 아직 없습니다.
+> 지금은 **v0.1.x**(읽기 전용)입니다. 폴더를 스캔해 용량을 보여주기만 하고, 파일을 지우는 기능은 아직 없습니다.
 
 ![C:\Program Files를 스캔한 결과 화면: 총 용량, 파일 수, 크기순 폴더 목록](docs/images/scan-result.png)
 
@@ -15,7 +15,9 @@ A Windows disk cleaner that shows what fills your PC and frees space safely. (En
 - 스캔 중에는 확인한 파일 수, 경과 시간, (드라이브 전체일 때) 어림 진행률을 보여주고 언제든 취소할 수 있습니다.
 - 권한이 없어 읽지 못한 폴더는 건너뛰고, 그 목록과 이유를 따로 보여줍니다. 이런 결과는 "일부만 집계"로 표시합니다.
 - 심볼릭 링크·정션은 따라가지 않고, 이 PC에 내려받지 않은 클라우드(OneDrive 등) 파일은 내려받지 않습니다.
-- 한국어와 영어를 지원합니다(Windows 표시 언어를 따름).
+- 한국어와 영어를 지원합니다(처음에는 Windows 표시 언어를 따르고, 고른 언어를 기억합니다).
+- 테마를 시스템 설정 따르기·밝게·어둡게 중에서 고를 수 있습니다(v0.1.2).
+- 새 버전이 나오면 앱이 알려 주고, **지금 업데이트**를 누르면 받아서 설치한 뒤 다시 열립니다(v0.1.2부터). 아래 "업데이트와 네트워크"를 참고하세요.
 
 앞으로의 계획(트리맵, 정리 추천, 중복 파일, 휴지통 삭제, 프로그램 제거와 잔여물 정리)은 [docs/SPEC.md](docs/SPEC.md) 3장에 있습니다.
 
@@ -32,6 +34,14 @@ A Windows disk cleaner that shows what fills your PC and frees space safely. (En
 
 - 창에서 **추가 정보** → **실행**을 누르면 설치가 진행됩니다.
 - 걱정된다면 이 저장소의 소스 코드로 직접 빌드할 수 있습니다(아래 "직접 빌드").
+
+## 업데이트와 네트워크
+
+- 앱은 시작할 때 GitHub Releases의 `latest.json`을 한 번 받아 새 버전이 있는지 확인합니다. 앱의 네트워크 통신은 이 확인과, 사용자가 **지금 업데이트**를 눌렀을 때의 설치 파일 다운로드뿐입니다. 버전·설정·사용 기록 같은 정보는 보내지 않습니다(GitHub 서버에는 일반 웹 요청처럼 IP 주소와 시각이 남습니다).
+- 받은 설치 파일은 앱에 들어 있는 공개 키로 서명을 확인한 뒤에만 실행합니다. 낮은 버전으로는 업데이트하지 않습니다.
+- 업데이트 설치는 앱 데이터(설정)를 지우지 않습니다.
+- v0.1.1 이하에는 이 기능이 없어 v0.1.2는 Releases에서 직접 받아 설치해야 합니다.
+- 설정(테마, 언어)은 `%LOCALAPPDATA%\io.github.ow-wl.bium\settings.json`에 저장합니다.
 
 ## 제거
 
@@ -66,7 +76,8 @@ Windows 설정 → 앱(또는 제어판의 프로그램 제거)에서 **Bium**�
 
 ## 기술 구성
 
-- [Tauri 2](https://tauri.app/) + Rust: 스캔, 집계, 조회
+- [Tauri 2](https://tauri.app/) + Rust: 스캔, 집계, 조회, 설정 저장
+- Tauri updater 플러그인: 앱 안 자동 업데이트(서명 확인)
 - React + TypeScript + Vite: 화면
 - react-i18next: 한국어·영어
 - 글꼴: [Pretendard](https://github.com/orioncactus/pretendard) 1.3.9(앱에 포함)
@@ -81,8 +92,10 @@ Windows 설정 → 앱(또는 제어판의 프로그램 제거)에서 **Bium**�
 cd bium
 npm ci
 npm run tauri dev      # 개발 모드 실행
-npm run tauri build    # 설치 파일 빌드 (src-tauri/target/release/bundle/nsis/)
+npx tauri build --no-sign   # 설치 파일 빌드 (src-tauri/target/release/bundle/nsis/)
 ```
+
+`--no-sign`은 자동 업데이트용 서명을 건너뜁니다. 서명은 릴리즈 워크플로가 저장소 Secrets의 개인 키로 합니다.
 
 테스트: `bium/src-tauri`에서 `cargo test`. 테스트는 임시 폴더만 만들고 읽습니다.
 
@@ -103,3 +116,4 @@ Bium is a Windows disk cleaner built with Tauri 2, Rust, and React. **v0.1 is re
 - Performance: about 37–115 seconds for 2.45 million entries on an NVMe SSD (parallel directory reading with up to 8 threads; timing varies a lot between runs), about 600 MiB peak memory for the whole app.
 - License: MIT. The bundled Pretendard font is under the SIL Open Font License 1.1 (`bium/src-tauri/licenses/Pretendard-OFL.txt`, also installed under `licenses\`).
 - The installer and uninstaller follow the Windows display language (Korean or English).
+- Since v0.1.2: choose System, Light, or Dark theme; the theme and language are saved in `%LOCALAPPDATA%\io.github.ow-wl.bium\settings.json`. On start, Bium checks GitHub Releases for a new version once. It downloads only when you click **Update now**, verifies the update signature, then installs and reopens. These are the app's only network requests.

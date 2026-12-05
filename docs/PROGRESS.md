@@ -4,7 +4,7 @@
 
 ## 현재 상태
 
-- **단계**: v0.1.1(디자인 기초) 작업을 마치고 커밋·푸시했다(2026-12-06). 로고 교체, 공통 스타일, README 스크린샷까지 끝났고 버전은 0.1.1로 올렸다. 태그 `v0.1.1`을 푸시해 릴리즈 워크플로가 성공했고(7분 29초, Rust 테스트 32개 통과), Releases에 초안 "Bium v0.1.1"(`Bium_0.1.1_x64-setup.exe`, 3.68 MB)이 올라갔다. 사용자 요청으로 v0.1.1을 공개했다(2026-12-06, Latest, https://github.com/Ow-wL/bium/releases/tag/v0.1.1). 첫 공개 버전이다. v0.1.0 초안은 사용자 결정으로 공개하지 않고 그대로 둔다. 다음은 v0.2다. v0.1.0은 태그를 푸시해 Releases에 초안만 올라가 있고 공개하지 않았다. 초안 v0.1.0을 공개할지, v0.1.1을 첫 공개 버전으로 할지는 사용자가 정한다.
+- **단계**: v0.1.1을 공개했다(2026-12-06, Latest, 첫 공개 버전. v0.1.0 초안은 사용자 결정으로 그대로 둔다). 지금은 v0.1.2(테마 선택 + 앱 안 자동 업데이트)를 작업 중이다. 코드와 문서는 끝났고 커밋 전이다. 사용자가 업데이트 서명 키를 만들어 GitHub Secrets에 넣었고(2026-12-06), 공개 키를 `tauri.conf.json`에 넣었다. 남은 것은 커밋·태그·릴리즈(사용자 요청 시)다. 그다음은 v0.2다.
 - **코드**: `bium/` 하위 폴더의 Tauri 2 + React + TypeScript 앱. 화면 스타일은 `bium/src/styles/tokens.css`의 CSS 변수를 따른다. 폴더를 골라 스캔하면 진행 상황(파일 수, 현재 폴더)이 보이고 취소할 수 있으며, 끝나면 총 용량·파일 수·부분 결과 여부를 요약하고, 폴더별 크기순 목록을 보여준다. 폴더를 눌러 들어가고 위치 표시줄로 돌아온다. 읽지 못한 항목은 경로와 이유를 목록으로 볼 수 있다.
 - **Git**: 저장소 루트는 `C:\work\RustProject`(문서 + `bium/`)이고 기본 브랜치는 `main`이다. 원격은 공개 저장소 https://github.com/Ow-wL/bium 이다. `docs/ai-engineering-trends.md`는 개인 학습 자료라 `.gitignore`로 제외했다.
 - **명세**: `docs/SPEC.md` 초안 v0.2. GPT 교차 검토를 한 차례 반영했다.
@@ -25,7 +25,7 @@
 
 프로젝트 설정 메모:
 
-- 앱 식별자(`identifier`)는 `io.github.ow-wl.bium`이다. 설정 폴더 위치(`%APPDATA%\io.github.ow-wl.bium` 등)가 이 값으로 정해지므로 릴리즈 후에는 바꾸지 않는다.
+- 앱 식별자(`identifier`)는 `io.github.ow-wl.bium`이다. 설정 폴더 위치(`%LOCALAPPDATA%\io.github.ow-wl.bium`)가 이 값으로 정해지므로 릴리즈 후에는 바꾸지 않는다.
 - `tauri.conf.json`의 `bundle.targets`가 기본값 `"all"`이다(NSIS .exe와 MSI 모두 생성, MSI는 VBSCRIPT 기능 필요). 자동 릴리즈 단계(10번)에서 어떤 설치 형식을 낼지 정한다.
 - 템플릿에 들어 있는 `tauri-plugin-opener`는 v0.2의 "파일 탐색기에서 열기"(F-VIZ-6)에 쓸 수 있어 남겨 두었다.
 
@@ -76,11 +76,71 @@ v0.1에서는 파일을 지우는 코드를 작성하지 않는다.
 - 새 설치 파일로 v0.1.0 위에 덮어 설치하는 업그레이드와, 마침 화면·제거 화면의 이미지와 한국어 문구(이 PC에 설치된 v0.1.0을 사용자가 쓰고 있어 설치하지 않았다). 앱 데이터 동작(`BIUM_INSTALLER`)은 바꾸지 않았다.
 - 영어 설치 화면, 125%·150% 등 다른 화면 배율에서의 이미지.
 
+## v0.1.2 (테마 선택 + 앱 안 자동 업데이트)
+
+사용자 결정(2026-12-06, SPEC 3장·결정 기록). 화면 디자인 추가 다듬기는 v0.2 이후 각 버전에서 함께 한다. 설계안을 GPT 교차 검토받고(판정 "수정 후 진행") 지적을 반영했다.
+
+1. ~~**명세 확인, 범위 결정**~~ 완료. 테마 시스템/밝게/어둡게, 앱 안 자동 업데이트, v0.2 전 v0.1.2.
+2. ~~**라이브러리 확인·GPT 교차 검토**~~ 완료. `tauri-plugin-updater` 2.14.1(crate·npm, 3.0은 알파라 쓰지 않음). 플러그인 소스에서 Windows 설치 인자(`/P /UPDATE /R /ARGS`)와 `installer.nsi`의 처리가 맞는 것을 확인했다.
+3. ~~**설정 저장과 테마**~~ 완료.
+4. ~~**자동 업데이트**~~ 코드 완료. 공개 키는 사용자가 키를 만든 뒤 넣는다.
+5. **확인**: 아래 "확인한 것 / 확인하지 못한 것".
+6. ~~**문서**~~ 완료(SPEC 3장·4.8·6장·7장·8장, 이 절, README).
+
+### 설정 저장 (F-COM-3)
+
+- Rust `bium/src-tauri/src/settings.rs`. `Settings { theme: Theme(System|Light|Dark), language: Option<Language(Ko|En)> }`. JSON은 `{"theme": "dark", "language": "ko"}` 모양이다. 빠진 항목은 기본값, 모르는 항목은 무시, 모르는 값(예: `"theme": "blue"`)은 파일 전체를 기본값으로 읽는다.
+- 위치: `%LOCALAPPDATA%\io.github.ow-wl.bium\settings.json`(`app_local_data_dir`). `app_config_dir`(`%APPDATA%`, Roaming)는 폴더가 하나 더 생겨 SPEC 6장과 어긋나서 쓰지 않았다.
+- 명령: `get_settings`, `set_settings`. 쓰기는 `Mutex`로 한 번에 하나씩, 같은 폴더의 `settings.json.<프로세스 번호>.tmp`에 쓰고 `sync_all` 후 닫은 다음 `fs::rename`으로 교체한다(Windows에서 기존 파일을 바꿔치기한다). 실패하면 원래 파일은 그대로이고 임시 파일은 남는다(v0.5 전 삭제 금지).
+- 읽기 실패·깨진 파일은 기본값으로 시작하고 고치지 않는다. 사용자가 설정을 바꾸면 그때 새 내용으로 덮어쓴다.
+- 화면: `bium/src/settings/api.ts`(읽기·저장, 저장은 순서대로 하나씩), `bium/src/components/ThemeSelect.tsx`, `LanguageSelect.tsx`가 바꿀 때 저장한다. 저장에 실패하면 헤더 아래에 경고(`SettingsSaveNotice.tsx`)를 띄운다. 지금 화면에는 적용된 채로 둔다.
+- 앱 창이 둘 떠 있으면 나중에 저장한 창의 값이 남는다(프로세스 간 잠금은 두지 않았다).
+- 테스트: 임시 폴더만 쓰는 6개(없는 파일, 저장 후 다시 읽기, 덮어쓰기, 깨진 파일 보존, 값 검증, 폴더 없음).
+
+### 테마 (F-COM-2)
+
+- `bium/src/settings/theme.ts`의 `applyTheme`이 설정을 실제 색(밝게/어둡게)으로 바꿔 `<html data-theme>`에 넣고, 창 제목 표시줄도 `getCurrentWindow().setTheme()`(시스템이면 `null`)으로 맞춘다. "시스템"일 때는 `matchMedia` 변경을 따라간다.
+- `tokens.css`는 `:root[data-theme="dark"]`에 어두운 값을 둔다. 미디어 쿼리는 쓰지 않는다. 각 테마에 `color-scheme`을 맞춰 스크롤바·입력 요소도 같은 색으로 그린다.
+- 깜빡임 방지: 창은 숨긴 채 시작하고(`visible: false`), `main.tsx`가 설정을 읽어 테마·언어를 적용하고 첫 화면을 그린 뒤 두 프레임 뒤에 `show()`한다. 실패해도 Rust(`lib.rs`)가 5초 뒤 창을 보여 준다. 권한 `core:window:allow-set-theme`, `core:window:allow-show`.
+- 헤더 오른쪽에 "테마 | 언어" 선택을 나란히 둔다(`.header-controls`, `.header-select`).
+
+### 자동 업데이트 (F-COM-4)
+
+- 플러그인: Rust `tauri-plugin-updater` 2.14.1(데스크톱 대상만), npm `@tauri-apps/plugin-updater` 2.14.1. 권한은 `updater:allow-check`, `updater:allow-download-and-install`만.
+- 설정(`tauri.conf.json`): `bundle.createUpdaterArtifacts: true`, `bundle.windows.allowDowngrades: false`, `plugins.updater.endpoints` = `https://github.com/Ow-wL/bium/releases/latest/download/latest.json`, `requireSignedVersion: true`, `windows.installMode: "passive"`, `pubkey`(minisign 공개 키, 키 ID `D54DAF8A910FF626`).
+- 화면: `bium/src/features/update/useUpdate.ts`, `UpdateBanner.tsx`. 시작 후 한 번 확인(30초 제한). 새 버전이 있으면 헤더 아래 "새 버전 X가 나왔습니다 [나중에] [지금 업데이트]". 누르면 스캔 중인지 확인(스캔 중이면 시작하지 않고 안내) → 설정 저장 대기 → 받기(진행 막대, 크기를 모르면 움직이는 막대, 10분 제한) → "서명을 확인하고 설치를 시작합니다" → 앱 종료 → 설치 진행 창 → 앱 재실행. 실패하면 경고 배너와 [다시 시도]. "나중에"는 이번 실행 동안만 숨긴다. 자동 확인 실패는 화면에 띄우지 않는다.
+- 데이터: updater는 설치 파일을 `/P /UPDATE /R`로 실행한다. `installer.nsi`는 `/UPDATE`에서 이전 버전 제거를 건너뛰고 앱 데이터 삭제를 막는다. 설정 파일은 남는다.
+- 릴리즈 워크플로: tauri-action에 `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`(Secrets)를 주고 `uploadUpdaterJson: true`. 이어서 "Check updater manifest" 단계가 초안의 `latest.json`을 받아 버전(태그와 같음), `windows-x86_64`·`windows-x86_64-nsis` 항목, 설치 파일 주소(이 릴리즈의 `-setup.exe` 자산), 서명(같이 올라간 `.sig`와 같음)을 검사한다. tauri-action은 설치 파일 주소를 `https://api.github.com/repos/.../releases/assets/<번호>`로 넣는다(초안의 내려받기 주소는 공개 전 `untagged-...`라서). updater는 `Accept: application/octet-stream`으로 받으므로 이 주소로 받아진다.
+- 초안을 공개하는 순간 설치된 앱들이 알림을 받는다. 공개 직후 비로그인으로 `latest.json`이 내려오는지 확인한다.
+- v0.1.1 이하에는 업데이트 기능이 없어 v0.1.2는 직접 받아 설치해야 한다.
+- 로컬 빌드: 서명 키가 없으면 `npm run tauri build`가 실패한다. 키 없이 설치 파일만 만들 때는 `npx tauri build --no-sign`. Windows PowerShell 5.1은 명령 중간의 `--`를 지워서 `npm run tauri ... -- <옵션>` 형식이 깨진다(npm이 `-w`를 workspace로 읽는 등). 옵션을 넘길 때는 `npx tauri ...`를 쓴다.
+
+### 서명 키 (사용자가 만들었다, 2026-12-06)
+
+1. `bium/`에서 `npx tauri signer generate -w "$env:USERPROFILE\.tauri\bium.key"`. 비밀번호를 정한다(빈 값 말고).
+2. 공개 키(`bium.key.pub` 내용)를 `tauri.conf.json`의 `plugins.updater.pubkey`에 넣는다. 공개 키는 저장소에 올려도 된다.
+3. GitHub Secrets: `gh secret set TAURI_SIGNING_PRIVATE_KEY --repo Ow-wL/bium < "$env:USERPROFILE\.tauri\bium.key"`, `gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo Ow-wL/bium`(비밀번호 입력).
+4. 개인 키 파일과 비밀번호를 비밀번호 관리자 등에 따로 백업한다. 잃으면 설치된 앱들이 자동 업데이트를 받을 수 없다.
+
+### 확인한 것 (2026-12-06)
+
+- `cargo test` 38개, `cargo clippy --all-targets` 경고 없음, `npm run build` 통과.
+- 개발 모드 앱(UI 자동화): 테마를 어둡게로 바꾸면 본문과 제목 표시줄이 어두워지고 `settings.json`에 `"theme": "dark"`가 저장된다. 재시작해도 어둡게로 열린다. 밝게, 시스템 설정(이 PC는 밝게)도 본문·제목 표시줄이 맞게 바뀐다.
+- 첫 화면 깜빡임: 저장 테마 어둡게 + Windows 밝게에서, 숨긴 시작 전에는 창이 뜬 뒤 약 0.7초 흰 화면이었고, 적용 후에는 첫 캡처(40ms)부터 어두운 바탕이었다.
+- `npm run tauri build -- --no-sign`(Git Bash에서 실행)으로 설치 파일 생성(`Bium_0.1.2_x64-setup.exe`, 4.34 MiB. updater의 HTTP·서명 검증 라이브러리 때문에 v0.1.1의 3.51 MiB보다 커졌다). release 앱을 실행하면 0.7초 뒤 창이 "비움" 제목으로 뜬다(5초 안전장치가 아니라 화면 코드가 띄운 것).
+- 업데이트 확인: 지금은 `latest.json`이 없어 실패하고 콘솔 경고만 남는다(화면 영향 없음). 배너 세 상태(알림, 받는 중, 실패)의 모양을 브라우저에서 밝게·어둡게로 확인했다.
+
+### 확인하지 못한 것
+
+- 실제 업데이트 전 과정(확인 → 받기 → 서명 확인 → 설치 → 재실행 → 설정 유지). GPT는 v0.1.2 공개 전에 테스트 배포 위치에서 낮은 버전 → 높은 버전을 끝까지 시험하라고 권했다. 실제로는 v0.1.2를 공개한 뒤 v0.1.3에서 처음 일어난다.
+- 변조된 서명, 네트워크 끊김, 앱 창 두 개, 설치 중 실행 파일 잠금, SmartScreen 표시 여부.
+- 서명 키를 넣은 release 빌드와 워크플로의 `latest.json` 검사 단계(태그를 푸시해야 실행된다).
+
 ## 화면 스타일 (v0.1.1)
 
 - 파일: `bium/src/styles/tokens.css`(공통 값), `bium/src/styles/fonts.css`(글꼴), `bium/src/App.css`(부품과 화면). 스타일 라이브러리는 쓰지 않는다.
 - 색은 로고에서 가져왔다(남색 `#14213D`, 민트 `#2EC4A6`, 연민트 `#A7F0DF`). 바탕과 글자는 중립 회색이고, 민트는 비율 막대·폴더 아이콘·진행 막대·포커스에만 쓴다. 컴포넌트는 색 값을 직접 쓰지 않고 용도 변수(`--color-bg`, `--color-surface`, `--color-text-muted`, `--color-primary`, `--color-accent`, `--color-warning-*` 등)만 쓴다. 테마를 바꿀 때 `tokens.css`만 고치면 된다.
-- 테마: Windows 설정(`prefers-color-scheme`)을 따른다. 밝은 테마의 주 버튼은 남색, 어두운 테마에서는 남색이 바탕에 묻혀서 민트(글자는 남색)로 바꾼다.
+- 테마: v0.1.2부터 `<html data-theme="light|dark">`를 본다(아래 "v0.1.2" 절). 밝은 테마의 주 버튼은 남색, 어두운 테마에서는 남색이 바탕에 묻혀서 민트(글자는 남색)로 바꾼다.
 - 글꼴: Pretendard 1.3.9 가변 글꼴(npm `pretendard`, `PretendardVariable.woff2` 약 2 MB, 한글 11,172자 전체). Vite가 번들에 넣으므로 인터넷 없이 나온다. 못 불러오면 Segoe UI, 맑은 고딕. 크기 12·13·14·16·18·22·28px, 굵기 400·500·600·700. 큰 글자는 자간 -0.02em. 숫자는 `tabular-nums`로 자릿수를 맞춘다.
 - 라이선스: SIL OFL 1.1. 빌드된 CSS에서는 주석이 지워지므로, 전문(`bium/src-tauri/licenses/Pretendard-OFL.txt`)을 `tauri.conf.json`의 `bundle.resources`로 설치 폴더 `licenses\`에 함께 설치한다.
 - 간격은 4px 단위(`--space-1` ~ `--space-7`), 모서리 8·12px.
@@ -105,7 +165,7 @@ v0.1에서는 파일을 지우는 코드를 작성하지 않는다.
 - 키 타입 검사: `bium/src/@types/i18next.d.ts`. `t("없는.키")`는 `npm run build`에서 오류가 난다(일부러 틀린 키를 넣어 확인함).
 - 시스템 언어: Tauri OS 플러그인의 `locale()`(권한 `os:allow-locale`만 허용)로 Windows 표시 언어를 읽는다. 첫 언어 부분이 `ko`면 한국어, 그 밖에는 영어다. 감지는 첫 화면을 그리기 전에 끝낸다.
 - 언어가 바뀌면 `html lang`, 문서 제목, 창 제목(권한 `core:window:allow-set-title`)을 맞춘다. 한국어는 "비움", 영어는 "Bium".
-- 언어 선택은 아직 저장하지 않는다(재시작하면 시스템 언어). 설정 저장(F-COM-3)을 만들 때 "저장된 값 → Windows 표시 언어 → 영어" 순서로 바꾼다. localStorage는 쓰지 않는다.
+- 언어: v0.1.2부터 "저장된 값(사용자가 고른 언어) → Windows 표시 언어 → 영어" 순서다. 고른 언어는 설정 파일에 저장한다(아래 "v0.1.2" 절). localStorage는 쓰지 않는다. 한 번 고른 뒤 다시 "Windows 언어 따르기"로 돌아가는 선택지는 없다(GPT가 지적, 필요하면 "시스템" 항목을 넣어 `null`을 저장하면 된다).
 - Rust가 만드는 오류는 문장 대신 오류 코드와 값만 화면에 보내고 번역은 화면에서 한다. 실제 스캔 오류가 생길 때부터 적용한다.
 - 복수형: 파일 수처럼 수에 따라 달라지는 문구는 영어에 `_one`/`_other`, 한국어에 `_other`가 필요하다. 이때는 `satisfies Messages` 검사 방식을 조정해야 한다.
 - 확인한 것: Windows 표시 언어 ko-KR에서 한국어로 시작하고 창 제목이 "비움"으로 바뀌었다. 브라우저 미리보기에서 언어 전환 시 문구, `html lang`, 제목이 바뀌었다.
@@ -285,3 +345,5 @@ Tauri 기본 제거 프로그램은 "Delete the application data" 체크박스�
 | 2026-12-06 | 사용자 요청 반영: Pretendard 글꼴(앱 포함, OFL 전문을 설치 폴더에), 화면 다듬기(가운데 소개 화면, 제목 줄, 요약 카드, 목록이 남은 높이 채움), 설치 화면 한국어+영어(Windows 표시 언어), 설치 이미지를 Edge로 3배 해상도로 만들고 템플릿에서 칸 크기에 맞춰 줄여 그림(한국어 화면에서 이미지가 깨지던 문제) |
 | 2026-12-06 | 커밋·푸시(`81e3045`, `4418efb`) 후 `v0.1.1` 태그 푸시. 릴리즈 워크플로 성공(7분 29초), 초안 릴리즈 생성 |
 | 2026-12-06 | v0.1.1 릴리즈 공개(Latest, 첫 공개 버전). 비로그인 다운로드 링크 응답 200 확인. v0.1.0 초안은 그대로 둠 |
+| 2026-12-06 | v0.1.2 범위 결정(테마 선택 + 앱 안 자동 업데이트, 디자인 다듬기는 이후 버전에서). 설계안 GPT 교차 검토(수정 후 진행) 반영: 설정 저장 Rust 모듈, `data-theme` 테마와 숨긴 시작, updater 플러그인(다운그레이드 차단, 서명 버전 확인, 권한 축소, 스캔 중 설치 막기), 워크플로 `latest.json` 검사. 버전 0.1.2. 서명 키는 사용자가 만들 차례 |
+| 2026-12-06 | 사용자가 서명 키를 만들고 Secrets(`TAURI_SIGNING_PRIVATE_KEY`, `_PASSWORD`)를 등록. 공개 키(ID `D54DAF8A910FF626`)를 `tauri.conf.json`에 넣고 release 빌드·실행 확인. PowerShell 5.1이 `--`를 지워 `npm run tauri ... --` 형식이 깨지는 것을 발견해 문서를 `npx tauri ...`로 고침 |
