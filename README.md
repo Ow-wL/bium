@@ -1,0 +1,100 @@
+# 비움 (Bium)
+
+PC 저장 공간을 빠르게 파악하고, 안전하게 비우는 Windows 디스크 정리 도구입니다.
+
+A Windows disk cleaner that shows what fills your PC and frees space safely. (English summary at the bottom.)
+
+> 지금은 **v0.1**(읽기 전용)입니다. 폴더를 스캔해 용량을 보여주기만 하고, 파일을 지우는 기능은 아직 없습니다.
+
+<!-- 스크린샷: docs/images/ 에 추가 예정 -->
+
+## 할 수 있는 일 (v0.1)
+
+- 드라이브나 폴더를 골라 스캔하고, 폴더별 용량과 파일 수를 크기순으로 봅니다.
+- 폴더를 눌러 안으로 들어가고, 위치 표시줄로 돌아옵니다. 항목이 수십만 개인 폴더도 끊기지 않습니다.
+- 스캔 중에는 확인한 파일 수, 경과 시간, (드라이브 전체일 때) 어림 진행률을 보여주고 언제든 취소할 수 있습니다.
+- 권한이 없어 읽지 못한 폴더는 건너뛰고, 그 목록과 이유를 따로 보여줍니다. 이런 결과는 "일부만 집계"로 표시합니다.
+- 심볼릭 링크·정션은 따라가지 않고, 이 PC에 내려받지 않은 클라우드(OneDrive 등) 파일은 내려받지 않습니다.
+- 한국어와 영어를 지원합니다(Windows 표시 언어를 따름).
+
+앞으로의 계획(트리맵, 정리 추천, 중복 파일, 휴지통 삭제, 프로그램 제거와 잔여물 정리)은 [docs/SPEC.md](docs/SPEC.md) 3장에 있습니다.
+
+## 설치
+
+1. [Releases](https://github.com/Ow-wL/bium/releases)에서 `Bium_<버전>_x64-setup.exe`를 내려받아 실행합니다.
+2. 관리자 권한 없이 현재 사용자 계정에만 설치됩니다(`%LOCALAPPDATA%\Bium`).
+
+요구 사항: Windows 10 이상(64비트). 화면 표시에 쓰는 WebView2 런타임은 Windows 10/11에 대부분 이미 들어 있고, 없으면 설치 중에 내려받습니다.
+
+### Windows 보호 경고(SmartScreen)가 뜨는 이유
+
+이 설치 파일은 코드 서명을 하지 않았습니다. 코드 서명 인증서는 유료이고, 개인 포트폴리오 프로젝트라 사용하지 않았습니다. 그래서 처음 실행할 때 "Windows의 PC 보호" 창이 뜰 수 있습니다.
+
+- 창에서 **추가 정보** → **실행**을 누르면 설치가 진행됩니다.
+- 걱정된다면 이 저장소의 소스 코드로 직접 빌드할 수 있습니다(아래 "직접 빌드").
+
+## 제거
+
+Windows 설정 → 앱(또는 제어판의 프로그램 제거)에서 **Bium**을 제거합니다.
+
+- Windows 설정·제어판에서 제거하거나 설치 폴더의 `uninstall.exe`를 직접 실행하면, 제거 화면의 **Delete the application data**(앱 데이터 삭제)가 미리 체크되어 있습니다(설치·제거 화면은 영어입니다). 켜 둔 채 제거하면 설치 폴더, 앱 데이터 폴더(`%LOCALAPPDATA%\io.github.ow-wl.bium`, 있으면 `%APPDATA%\io.github.ow-wl.bium`도), 시작 메뉴 바로가기, 제어판 항목이 모두 사라집니다. 앱 데이터 폴더는 휴지통을 거치지 않고 바로 지워집니다. 남기고 싶으면 체크를 끄면 됩니다.
+- 설치 프로그램 안에서 이전 버전을 제거할 때(새 버전 설치의 "Uninstall before installing", 같은 버전 재설치 화면의 "Uninstall")는 체크가 꺼진 채로 시작해 앱 데이터를 남기는 것이 기본입니다.
+- 명령줄로 조용히 제거할 때(`uninstall.exe /S`)는 앱 데이터를 남기고, `/DELETEAPPDATA`를 함께 주면 지웁니다.
+- 백그라운드 서비스나 시작 프로그램은 등록하지 않습니다.
+
+## 성능
+
+측정 환경: Windows 11, 16 논리 코어, NVMe SSD, Defender 실시간 보호 켜짐, 일반 사용자 권한, release 빌드.
+
+| 대상 | 항목 수 | 스캔 시간 | 스캔 데이터 최대 메모리 |
+|---|---|---|---|
+| C: 드라이브 전체 | 약 240만 개(폴더 41만, 파일 200만) | 약 37초 | 약 350 MiB |
+
+- 시간의 대부분은 Windows가 폴더 목록을 만들어 주는 작업입니다. 그래서 폴더 읽기를 여러 스레드(최대 8개)로 나눠, 한 스레드일 때(약 129초)보다 약 3.5배 빨라졌습니다.
+- 같은 조건에서도 실행마다 시간이 꽤 달라질 수 있습니다. 메모리는 스캔 결과 자체의 측정값이며, 화면(WebView)을 포함한 앱 전체 메모리는 아직 측정하지 않았습니다.
+- 측정 방법과 기록은 [docs/PROGRESS.md](docs/PROGRESS.md)의 "성능 측정"에 있습니다.
+
+## 안전 원칙
+
+이 앱은 최종적으로 사용자의 파일을 지우는 도구가 되므로, 처음부터 다음 원칙을 지킵니다([docs/SPEC.md](docs/SPEC.md) 5장).
+
+- v0.1 ~ v0.4는 읽기 전용입니다. 삭제는 v0.5부터이며, 휴지통 이동만 사용합니다.
+  (이 원칙은 앱이 사용자의 파일을 정리하는 기능에 대한 것입니다. Bium 자신의 제거 프로그램이 위 "제거"에 적은 자기 폴더를 지우는 것은 별개입니다.)
+- 앱 전체를 관리자 권한으로 실행하지 않습니다.
+- 화면은 파일 경로가 아니라 항목 ID만 Rust 쪽에 넘깁니다.
+
+## 기술 구성
+
+- [Tauri 2](https://tauri.app/) + Rust: 스캔, 집계, 조회
+- React + TypeScript + Vite: 화면
+- react-i18next: 한국어·영어
+
+구조와 설계 결정의 이유는 [docs/PROGRESS.md](docs/PROGRESS.md)와 [docs/SPEC.md](docs/SPEC.md)의 결정 기록에 정리했습니다.
+
+## 직접 빌드
+
+필요한 것: Node.js(LTS), Rust(stable), [Tauri의 Windows 사전 준비](https://tauri.app/start/prerequisites/)(Microsoft C++ Build Tools, WebView2).
+
+```powershell
+cd bium
+npm ci
+npm run tauri dev      # 개발 모드 실행
+npm run tauri build    # 설치 파일 빌드 (src-tauri/target/release/bundle/nsis/)
+```
+
+테스트: `bium/src-tauri`에서 `cargo test`. 테스트는 임시 폴더만 만들고 읽습니다.
+
+## 라이선스
+
+[MIT](LICENSE)
+
+설치 스크립트 템플릿(`bium/src-tauri/windows/installer.nsi`)은 Tauri의 기본 템플릿을 고친 것이며, 원본의 MIT 라이선스 고지를 [`bium/src-tauri/windows/LICENSE-tauri-MIT`](bium/src-tauri/windows/LICENSE-tauri-MIT)에 함께 둡니다.
+
+## English summary
+
+Bium is a Windows disk cleaner built with Tauri 2, Rust, and React. **v0.1 is read-only**: it scans a drive or folder and lists folders by size, with progress, cancellation, a list of unreadable folders, and Korean/English UI. It does not follow symlinks or junctions and does not download cloud-only files.
+
+- Install: download `Bium_<version>_x64-setup.exe` from Releases. It installs per user without admin rights. The installer is not code-signed, so SmartScreen may warn you: choose **More info** → **Run anyway**, or build from source.
+- Uninstall: Windows Settings → Apps → Bium. "Delete the application data" is pre-checked when you uninstall from Windows Settings or run `uninstall.exe`, so everything the app created is removed, and the data folder is deleted permanently, not moved to the Recycle Bin (uncheck it to keep your data). Uninstalls started from inside the installer, such as upgrades, keep app data by default.
+- Performance: about 37 seconds for 2.4 million entries on an NVMe SSD (parallel directory reading with up to 8 threads).
+- License: MIT.
