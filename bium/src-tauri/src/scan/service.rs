@@ -3,7 +3,8 @@
 //! Tauri에 의존하지 않는다. 화면으로 보내는 일은 `send` 클로저로 받아서,
 //! 실제 앱에서는 Tauri Channel로, 테스트에서는 Vec에 모으는 식으로 바꿔 끼운다.
 
-use super::{ScanError, ScanTree, scan};
+use super::view::{self, ChildrenPage, QueryError, SkippedPage};
+use super::{NodeId, ROOT_ID, ScanError, ScanTree, scan};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -119,8 +120,6 @@ struct Running {
 
 struct Completed {
     scan_id: ScanId,
-    /// 8단계 목록 조회에서 쓴다.
-    #[allow(dead_code)]
     tree: ScanTree,
     summary: ScanSummary,
 }
@@ -190,6 +189,50 @@ impl ScanService {
             running_scan_id: inner.running.as_ref().map(|r| r.scan_id),
             last_scan_id: inner.last.as_ref().map(|c| c.scan_id),
             last_summary: inner.last.as_ref().map(|c| c.summary.clone()),
+        }
+    }
+
+    /// 폴더의 바로 아래 항목을 페이지 단위로 조회한다. `node_id`가 없으면 루트.
+    pub fn children_page(
+        &self,
+        scan_id: ScanId,
+        node_id: Option<NodeId>,
+        offset: u32,
+        limit: u32,
+    ) -> Result<ChildrenPage, QueryError> {
+        self.with_result(scan_id, |tree| {
+            view::children_page(tree, scan_id, node_id.unwrap_or(ROOT_ID), offset, limit)
+        })
+    }
+
+    /// 건너뛴 항목(F-SCAN-5)을 페이지 단위로 조회한다.
+    pub fn skipped_page(
+        &self,
+        scan_id: ScanId,
+        offset: u32,
+        limit: u32,
+    ) -> Result<SkippedPage, QueryError> {
+        self.with_result(scan_id, |tree| {
+            Ok(view::skipped_page(tree, scan_id, offset, limit))
+        })
+    }
+
+    /// `scan_id`의 결과가 지금 유효할 때만 `f`를 실행한다.
+    ///
+    /// 새 스캔이 예약된 순간부터는(이전 결과가 아직 메모리에 있어도) 거절한다.
+    /// 잠금 안에서는 작은 응답 값만 만들어 돌려주므로 트리를 복제하거나 오래 붙잡지 않는다.
+    fn with_result<T>(
+        &self,
+        scan_id: ScanId,
+        f: impl FnOnce(&ScanTree) -> Result<T, QueryError>,
+    ) -> Result<T, QueryError> {
+        let inner = self.lock();
+        if inner.running.is_some() {
+            return Err(QueryError::StaleScan);
+        }
+        match &inner.last {
+            Some(completed) if completed.scan_id == scan_id => f(&completed.tree),
+            _ => Err(QueryError::StaleScan),
         }
     }
 
@@ -376,6 +419,41 @@ mod tests {
         assert_eq!(error.kind, "notFound");
         assert_eq!(service.status().running_scan_id, None);
         assert!(service.reserve().is_ok());
+    }
+
+    #[test]
+    fn queries_work_only_for_the_current_result() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("a.bin"), [0u8; 3]).unwrap();
+        let service = ScanService::default();
+        run_and_collect(&service, tmp.path());
+        let scan_id = service.status().last_scan_id.unwrap();
+
+        let page = service.children_page(scan_id, None, 0, 10).unwrap();
+        assert_eq!(page.total, 1);
+        assert!(
+            service
+                .skipped_page(scan_id, 0, 10)
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert_eq!(
+            service.children_page(scan_id + 1, None, 0, 10).unwrap_err(),
+            QueryError::StaleScan
+        );
+
+        // 새 스캔이 예약되면, 이전 결과가 아직 메모리에 있어도 조회를 거절한다.
+        let next = service.reserve().unwrap();
+        assert_eq!(
+            service.children_page(scan_id, None, 0, 10).unwrap_err(),
+            QueryError::StaleScan
+        );
+        assert_eq!(
+            service.skipped_page(scan_id, 0, 10).unwrap_err(),
+            QueryError::StaleScan
+        );
+        service.release(next.scan_id);
     }
 
     #[test]

@@ -17,6 +17,11 @@ export function formatBytes(bytes: number, locale: string): string {
   return `${number} ${BYTE_UNITS[unit]}`;
 }
 
+/** 0~1 비율을 백분율로. 예: 0.1234 → "12.3%" */
+export function formatPercent(ratio: number, locale: string): string {
+  return new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(ratio);
+}
+
 /** 천 단위 구분 기호를 넣는다. 예: 1234567 → "1,234,567" */
 export function formatNumber(value: number, locale: string): string {
   return new Intl.NumberFormat(locale).format(value);

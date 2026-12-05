@@ -48,6 +48,62 @@ export function getScanStatus(): Promise<ScanStatus> {
   return invoke<ScanStatus>("get_scan_status");
 }
 
+/** 스캔 결과 안의 항목 번호. 화면은 경로 대신 이 번호로 항목을 가리킨다. */
+export type NodeId = number;
+
+export interface NodeInfo {
+  id: NodeId;
+  /** 표시용 이름. 루트는 스캔 시작 경로. */
+  name: string;
+  kind: "dir" | "file" | "link";
+  size: number;
+  fileCount: number;
+  incomplete: boolean;
+  cloudNotLocal: boolean;
+}
+
+export interface Crumb {
+  id: NodeId;
+  name: string;
+}
+
+export interface ChildrenPage {
+  scanId: ScanId;
+  parent: NodeInfo;
+  /** 루트부터 현재 폴더까지(현재 폴더가 마지막). */
+  breadcrumb: Crumb[];
+  total: number;
+  offset: number;
+  items: NodeInfo[];
+}
+
+export interface SkippedItem {
+  path: string;
+  reason: string;
+  code: number | null;
+}
+
+export interface SkippedPage {
+  scanId: ScanId;
+  total: number;
+  offset: number;
+  items: SkippedItem[];
+}
+
+/** 폴더의 바로 아래 항목을 크기순으로 가져온다. Rust가 한 번에 최대 500개까지 준다. */
+export function getChildren(
+  scanId: ScanId,
+  nodeId: NodeId | null,
+  offset: number,
+  limit: number,
+): Promise<ChildrenPage> {
+  return invoke<ChildrenPage>("get_children", { scanId, nodeId, offset, limit });
+}
+
+export function getSkipped(scanId: ScanId, offset: number, limit: number): Promise<SkippedPage> {
+  return invoke<SkippedPage>("get_skipped", { scanId, offset, limit });
+}
+
 /** invoke가 거부한 값을 ErrorInfo로 맞춘다. */
 export function toErrorInfo(reason: unknown): ErrorInfo {
   if (typeof reason === "object" && reason !== null && "kind" in reason) {

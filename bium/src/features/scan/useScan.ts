@@ -24,7 +24,8 @@ export type ScanState =
       /** false면 화면이 새로고침되어 진행 이벤트를 받지 못하는 상태(상태 조회로 끝을 확인한다). */
       live: boolean;
     }
-  | { phase: "finished"; summary: ScanSummary }
+  /** scanId: 이 결과의 목록을 조회할 때 쓴다. */
+  | { phase: "finished"; scanId: ScanId; summary: ScanSummary }
   | { phase: "failed"; error: ErrorInfo };
 
 const STATUS_POLL_MS = 1000;
@@ -64,7 +65,7 @@ export function useScan() {
           );
           break;
         case "finished":
-          setState({ phase: "finished", summary: event.data.summary });
+          setState({ phase: "finished", scanId: event.data.scanId, summary: event.data.summary });
           break;
         case "failed":
           setState({ phase: "failed", error: event.data.error });
@@ -107,8 +108,8 @@ export function useScan() {
             cancelling: false,
             live: false,
           });
-        } else if (status.lastSummary) {
-          setState({ phase: "finished", summary: status.lastSummary });
+        } else if (status.lastScanId !== null && status.lastSummary) {
+          setState({ phase: "finished", scanId: status.lastScanId, summary: status.lastSummary });
         }
       })
       .catch(() => {});
@@ -124,7 +125,7 @@ export function useScan() {
         .then((status) => {
           if (attempt !== attemptRef.current || status.runningScanId === reattachedScanId) return;
           if (status.lastScanId === reattachedScanId && status.lastSummary) {
-            setState({ phase: "finished", summary: status.lastSummary });
+            setState({ phase: "finished", scanId: reattachedScanId, summary: status.lastSummary });
           } else {
             // 실패로 끝났다. 자세한 이유는 이벤트로만 오므로 알 수 없다.
             setState({ phase: "idle" });

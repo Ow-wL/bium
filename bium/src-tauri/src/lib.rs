@@ -1,6 +1,4 @@
 mod commands;
-// 목록 조회(8단계)를 붙이기 전까지 일부 함수는 테스트에서만 쓰인다.
-#[allow(dead_code)]
 mod scan;
 
 use scan::service::ScanService;
@@ -21,6 +19,8 @@ pub fn run() {
             commands::start_scan,
             commands::cancel_scan,
             commands::get_scan_status,
+            commands::get_children,
+            commands::get_skipped,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

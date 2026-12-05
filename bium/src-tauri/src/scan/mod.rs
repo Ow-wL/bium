@@ -6,6 +6,7 @@
 
 pub mod service;
 mod tree;
+pub mod view;
 
 #[cfg(test)]
 mod tests;
@@ -93,6 +94,8 @@ pub fn scan(
         }],
         skipped: Vec::new(),
         cancelled: false,
+        child_offsets: Vec::new(),
+        child_ids: Vec::new(),
     };
 
     let mut scanner = Scanner {
@@ -261,7 +264,9 @@ impl<F: FnMut(&ScanProgress)> Scanner<'_, F> {
         for (id, _) in std::mem::take(&mut self.pending) {
             self.mark_incomplete(id);
         }
+        // 순회는 취소할 수 있지만, 이미 읽은 결과의 집계와 색인은 끝까지 마무리한다.
         self.tree.aggregate();
+        self.tree.build_child_index();
         self.tree
     }
 }

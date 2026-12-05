@@ -38,6 +38,38 @@ export const ko = {
       other: "스캔 중 문제가 발생했습니다.",
     },
   },
+  list: {
+    location: "현재 위치",
+    itemCount: "항목 {{n}}개",
+    name: "이름",
+    size: "크기",
+    share: "비율",
+    files: "파일 수",
+    loading: "불러오는 중…",
+    empty: "빈 폴더입니다.",
+    emptyIncomplete: "읽은 항목이 없습니다. 이 폴더는 끝까지 읽지 못했습니다.",
+    incompleteNotice: "이 폴더에는 끝까지 읽지 못한 부분이 있어, 크기가 실제보다 작게 나올 수 있습니다.",
+    badgeIncomplete: "일부만 집계",
+    badgeLink: "링크",
+    badgeCloud: "클라우드",
+    errors: {
+      staleScan: "이 스캔 결과는 더 이상 없습니다. 다시 스캔하세요.",
+      invalidNode: "항목을 찾을 수 없습니다.",
+      other: "목록을 불러오지 못했습니다.",
+    },
+  },
+  skipped: {
+    title: "읽지 못한 항목 ({{n}})",
+    prev: "이전",
+    next: "다음",
+    range: "{{from}}–{{to}} / {{total}}",
+    reasons: {
+      accessDenied: "접근 거부",
+      notFound: "스캔 중 사라짐",
+      cloudNotLocal: "클라우드 전용",
+      other: "기타 오류",
+    },
+  },
 };
 
 // 모든 언어 파일이 따라야 하는 키 구조. 값은 모두 string이다.

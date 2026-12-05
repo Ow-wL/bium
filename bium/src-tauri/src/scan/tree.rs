@@ -37,6 +37,8 @@ pub struct Node {
     pub size: u64,
     /// 하위 전체 파일 수. 파일은 1, 링크는 0, 폴더는 하위 합계.
     pub file_count: u64,
+    /// 오래된 파일 추천(v0.3)과 삭제 직전 재확인(v0.5)에서 쓴다.
+    #[allow(dead_code)]
     pub modified: Option<SystemTime>,
     /// Windows 파일 속성 원값(FILE_ATTRIBUTE_*). 클라우드 파일 판별 등에 쓴다.
     pub attributes: u32,
@@ -72,6 +74,10 @@ pub struct ScanTree {
     pub skipped: Vec<SkippedEntry>,
     /// 사용자가 중간에 취소했다.
     pub cancelled: bool,
+    /// 부모별 자식 색인(CSR 형식). 부모 p의 자식은 `child_ids[child_offsets[p]..child_offsets[p + 1]]`.
+    /// 스캔이 끝난 뒤 `build_child_index`가 채운다. 그 전에는 비어 있다.
+    pub(super) child_offsets: Vec<u32>,
+    pub(super) child_ids: Vec<NodeId>,
 }
 
 impl ScanTree {
@@ -90,6 +96,8 @@ impl ScanTree {
 
     /// 노드의 전체 경로를 부모를 따라 올라가며 만든다.
     /// 경로를 노드마다 저장하지 않는 대신 필요할 때 계산한다(메모리 절약).
+    /// 파일 탐색기에서 열기(v0.2)와 삭제(v0.5)에서 ID를 실제 경로로 바꿀 때 쓴다.
+    #[allow(dead_code)]
     pub fn path_of(&self, id: NodeId) -> Option<PathBuf> {
         let mut names: Vec<&OsStr> = Vec::new();
         let mut current = self.node(id)?;
@@ -104,26 +112,73 @@ impl ScanTree {
         Some(path)
     }
 
-    /// `parent`의 바로 아래 항목들을 크기가 큰 순서로 돌려준다(F-SCAN-3).
+    /// `parent`의 바로 아래 항목들. 크기가 큰 순서이고, 크기가 같으면 이름순, 그다음 ID순이다(F-SCAN-3).
+    /// 색인에서 잘라 주므로 호출할 때마다 정렬하지 않는다. 없는 ID나 자식이 없으면 빈 조각.
+    pub fn children(&self, parent: NodeId) -> &[NodeId] {
+        let p = parent as usize;
+        match (self.child_offsets.get(p), self.child_offsets.get(p + 1)) {
+            (Some(&start), Some(&end)) => &self.child_ids[start as usize..end as usize],
+            _ => &[],
+        }
+    }
+
+    /// 루트부터 `id`까지의 노드 ID(양 끝 포함). 화면 상단의 경로 표시에 쓴다.
+    pub fn ancestors_and_self(&self, id: NodeId) -> Vec<NodeId> {
+        let mut chain = vec![id];
+        let mut current = id;
+        while let Some(parent) = self.node(current).and_then(|n| n.parent) {
+            chain.push(parent);
+            current = parent;
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// 부모별 자식 색인을 만든다. 집계(`aggregate`)로 폴더 크기가 확정된 뒤에 부른다.
     ///
-    /// 지금은 전체 노드를 훑는다(O(n)). 화면의 목록·트리맵에서 자주 부르게 되면
-    /// 부모별 자식 목록 색인을 만든다(PROGRESS.md 참고).
-    pub fn children_by_size(&self, parent: NodeId) -> Vec<NodeId> {
-        let mut ids: Vec<NodeId> = self
-            .nodes
-            .iter()
-            .enumerate()
-            // 자식은 부모보다 뒤에만 있으므로 부모 다음부터 찾는다.
-            .skip(parent as usize + 1)
-            .filter(|(_, node)| node.parent == Some(parent))
-            .map(|(index, _)| index as NodeId)
-            .collect();
-        ids.sort_by(|&a, &b| {
-            self.nodes[b as usize]
-                .size
-                .cmp(&self.nodes[a as usize].size)
-        });
-        ids
+    /// 부모마다 Vec을 따로 두는 대신, 모든 자식 ID를 한 배열에 부모 순서대로 모으고
+    /// 각 부모의 시작 위치만 기억한다(CSR 형식). 100만 노드 기준 약 8 MB.
+    pub(super) fn build_child_index(&mut self) {
+        let n = self.nodes.len();
+
+        // 1) 부모별 자식 수를 세고, 2) 누적합으로 각 부모 구간의 시작 위치를 만든다.
+        let mut offsets = vec![0u32; n + 1];
+        for node in &self.nodes {
+            if let Some(parent) = node.parent {
+                offsets[parent as usize + 1] += 1;
+            }
+        }
+        for i in 0..n {
+            offsets[i + 1] += offsets[i];
+        }
+
+        // 3) 각 자식을 부모 구간의 다음 빈 칸에 넣는다.
+        let mut next_slot: Vec<u32> = offsets[..n].to_vec();
+        let mut ids: Vec<NodeId> = vec![0; offsets[n] as usize];
+        for (index, node) in self.nodes.iter().enumerate() {
+            if let Some(parent) = node.parent {
+                let slot = &mut next_slot[parent as usize];
+                ids[*slot as usize] = index as NodeId;
+                *slot += 1;
+            }
+        }
+
+        // 4) 구간마다 크기 내림차순 → 이름 오름차순 → ID 오름차순으로 정렬한다.
+        //    마지막 기준까지 두어 같은 결과에서는 순서가 항상 같다.
+        for parent in 0..n {
+            let range = offsets[parent] as usize..offsets[parent + 1] as usize;
+            ids[range].sort_unstable_by(|&a, &b| {
+                let (node_a, node_b) = (&self.nodes[a as usize], &self.nodes[b as usize]);
+                node_b
+                    .size
+                    .cmp(&node_a.size)
+                    .then_with(|| node_a.name.cmp(&node_b.name))
+                    .then(a.cmp(&b))
+            });
+        }
+
+        self.child_offsets = offsets;
+        self.child_ids = ids;
     }
 
     /// 파일 크기와 파일 수를 부모 폴더로 올려 더한다.

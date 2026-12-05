@@ -1,24 +1,12 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { formatBytes, formatNumber } from "../../lib/format";
 import { useScan } from "./useScan";
-import type { ErrorInfo, ScanSummary } from "./api";
-
-// Rust가 보내는 오류 종류 → 번역 키. 모르는 종류는 공통 문구로 보여준다.
-const ERROR_KEYS = {
-  cancelled: "scan.errors.cancelled",
-  notFound: "scan.errors.notFound",
-  notADirectory: "scan.errors.notADirectory",
-  rootIsLink: "scan.errors.rootIsLink",
-  rootIsCloudOnly: "scan.errors.rootIsCloudOnly",
-  accessDenied: "scan.errors.accessDenied",
-  alreadyRunning: "scan.errors.alreadyRunning",
-} as const;
-type ErrorKey = (typeof ERROR_KEYS)[keyof typeof ERROR_KEYS] | "scan.errors.other";
-
-function errorKey(kind: string): ErrorKey {
-  return (ERROR_KEYS as Record<string, ErrorKey>)[kind] ?? "scan.errors.other";
-}
+import { FolderList } from "./FolderList";
+import { SkippedList } from "./SkippedList";
+import { scanErrorKey } from "./messages";
+import type { ErrorInfo, NodeId, ScanId, ScanSummary } from "./api";
 
 export function ScanPanel() {
   const { t } = useTranslation();
@@ -39,11 +27,7 @@ export function ScanPanel() {
           {t("scan.pick")}
         </button>
         {running && (
-          <button
-            type="button"
-            onClick={cancel}
-            disabled={state.scanId === null || state.cancelling}
-          >
+          <button type="button" onClick={cancel} disabled={state.scanId === null || state.cancelling}>
             {state.cancelling ? t("scan.cancelling") : t("scan.cancel")}
           </button>
         )}
@@ -51,17 +35,16 @@ export function ScanPanel() {
 
       {state.phase === "idle" && <p className="muted">{t("scan.idleHint")}</p>}
       {state.phase === "running" && <RunningView state={state} />}
-      {state.phase === "finished" && <SummaryView summary={state.summary} />}
+      {state.phase === "finished" && (
+        // 스캔이 바뀌면 key가 바뀌어 보고 있던 폴더 위치도 처음(루트)으로 돌아간다.
+        <ScanResult key={state.scanId} scanId={state.scanId} summary={state.summary} />
+      )}
       {state.phase === "failed" && <ErrorView error={state.error} />}
     </section>
   );
 }
 
-function RunningView({
-  state,
-}: {
-  state: Extract<ReturnType<typeof useScan>["state"], { phase: "running" }>;
-}) {
+function RunningView({ state }: { state: Extract<ReturnType<typeof useScan>["state"], { phase: "running" }> }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en";
 
@@ -77,6 +60,20 @@ function RunningView({
   );
 }
 
+function ScanResult({ scanId, summary }: { scanId: ScanId; summary: ScanSummary }) {
+  // 지금 보고 있는 폴더. 목록 밖에 두어 v0.2 트리맵과 함께 쓸 수 있게 한다(F-VIZ-5).
+  const [folderId, setFolderId] = useState<NodeId | null>(null);
+
+  return (
+    <>
+      <SummaryView summary={summary} />
+      {summary.skippedCount > 0 && <SkippedList scanId={scanId} count={summary.skippedCount} />}
+      {/* 폴더를 바꾸면 key가 바뀌어 목록이 새로 만들어지고 스크롤도 맨 위로 간다. */}
+      <FolderList key={folderId ?? "root"} scanId={scanId} folderId={folderId} onOpenFolder={setFolderId} />
+    </>
+  );
+}
+
 function SummaryView({ summary }: { summary: ScanSummary }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en";
@@ -84,7 +81,6 @@ function SummaryView({ summary }: { summary: ScanSummary }) {
   return (
     <div className="scan-summary">
       <h2>{t("scan.resultTitle")}</h2>
-      <p className="path">{summary.rootPath}</p>
       <dl>
         <dt>{t("scan.totalSize")}</dt>
         <dd>{formatBytes(summary.totalSize, locale)}</dd>
@@ -94,9 +90,7 @@ function SummaryView({ summary }: { summary: ScanSummary }) {
       {summary.cancelled ? (
         <p className="notice">{t("scan.partialCancelled")}</p>
       ) : summary.partial ? (
-        <p className="notice">
-          {t("scan.partialSkipped", { n: formatNumber(summary.skippedCount, locale) })}
-        </p>
+        <p className="notice">{t("scan.partialSkipped", { n: formatNumber(summary.skippedCount, locale) })}</p>
       ) : null}
       <p className="muted">{t("scan.logicalSizeNote")}</p>
     </div>
@@ -107,7 +101,7 @@ function ErrorView({ error }: { error: ErrorInfo }) {
   const { t } = useTranslation();
   return (
     <div role="alert" className="notice">
-      <p>{t(errorKey(error.kind))}</p>
+      <p>{t(scanErrorKey(error.kind))}</p>
       {error.code !== null && <p className="muted">{t("scan.errorCode", { code: String(error.code) })}</p>}
     </div>
   );

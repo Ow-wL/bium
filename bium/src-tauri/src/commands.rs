@@ -3,7 +3,9 @@
 //! 이 명령들은 `async`가 아니어서 메인 스레드에서 실행된다. 그래서 오래 걸리는 일은 하지 않고,
 //! 스캔은 전용 스레드를 만들어 넘긴 뒤 바로 돌아온다.
 
+use crate::scan::NodeId;
 use crate::scan::service::{self, ScanEvent, ScanId, ScanService, ScanStatus, StartError};
+use crate::scan::view::{ChildrenPage, QueryError, SkippedPage};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::State;
@@ -43,6 +45,30 @@ pub fn start_scan(
 #[tauri::command]
 pub fn cancel_scan(scan_id: ScanId, service: State<'_, Arc<ScanService>>) -> bool {
     service.cancel(scan_id)
+}
+
+/// 폴더의 바로 아래 항목을 크기순으로 `offset`부터 최대 `limit`개(상한 500) 돌려준다.
+/// `node_id`가 없으면 루트. 다른 스캔의 번호면 `staleScan` 오류.
+#[tauri::command]
+pub fn get_children(
+    scan_id: ScanId,
+    node_id: Option<NodeId>,
+    offset: u32,
+    limit: u32,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<ChildrenPage, QueryError> {
+    service.children_page(scan_id, node_id, offset, limit)
+}
+
+/// 읽지 못하고 건너뛴 항목을 이유와 함께 돌려준다(F-SCAN-5).
+#[tauri::command]
+pub fn get_skipped(
+    scan_id: ScanId,
+    offset: u32,
+    limit: u32,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<SkippedPage, QueryError> {
+    service.skipped_page(scan_id, offset, limit)
 }
 
 /// 화면이 다시 뜰 때(새로고침 등) 실행 중인 스캔과 마지막 결과를 알아낸다.

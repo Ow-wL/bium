@@ -64,8 +64,19 @@ fn sums_sizes_and_file_counts_per_folder() {
     );
 
     // 바로 아래 항목이 크기순으로 나온다(F-SCAN-3).
-    let order: Vec<NodeId> = tree.children_by_size(ROOT_ID);
-    assert_eq!(order, vec![a, find(&tree, "c.bin"), empty]);
+    assert_eq!(tree.children(ROOT_ID), [a, find(&tree, "c.bin"), empty]);
+    assert!(tree.children(empty).is_empty());
+    assert!(
+        tree.children(find(&tree, "c.bin")).is_empty(),
+        "파일에는 자식이 없다"
+    );
+    assert!(tree.children(9999).is_empty(), "없는 ID는 빈 조각");
+
+    let two = find(&tree, "two.bin");
+    assert_eq!(
+        tree.ancestors_and_self(two),
+        [ROOT_ID, a, find(&tree, "b"), two]
+    );
 
     // ID로 전체 경로를 되찾을 수 있다.
     assert_eq!(
@@ -283,4 +294,41 @@ fn cancel_is_noticed_between_empty_folders() {
         dirs.iter().all(|n| n.incomplete),
         "읽지 못한 빈 폴더는 빈 폴더가 아니라 미완료다"
     );
+}
+
+#[test]
+fn child_index_breaks_size_ties_by_name() {
+    let tmp = TempDir::new().unwrap();
+    write_file(&tmp.path().join("b.bin"), 4);
+    write_file(&tmp.path().join("a.bin"), 4);
+    write_file(&tmp.path().join("c.bin"), 9);
+
+    let tree = scan_ok(tmp.path());
+
+    let names: Vec<&std::ffi::OsStr> = tree
+        .children(ROOT_ID)
+        .iter()
+        .map(|&id| tree.nodes[id as usize].name.as_ref())
+        .collect();
+    assert_eq!(names, ["c.bin", "a.bin", "b.bin"]);
+}
+
+#[test]
+fn child_index_covers_every_node_once() {
+    let tmp = TempDir::new().unwrap();
+    for i in 0..5 {
+        write_file(&tmp.path().join(format!("d{i}/x/f.bin")), i);
+    }
+    let tree = scan_ok(tmp.path());
+
+    // 루트를 뺀 모든 노드가 정확히 한 번, 자기 부모 구간에 들어 있다.
+    let mut seen = vec![0u32; tree.nodes.len()];
+    for parent in 0..tree.nodes.len() as NodeId {
+        for &child in tree.children(parent) {
+            assert_eq!(tree.nodes[child as usize].parent, Some(parent));
+            seen[child as usize] += 1;
+        }
+    }
+    assert_eq!(seen[0], 0);
+    assert!(seen[1..].iter().all(|&count| count == 1));
 }
