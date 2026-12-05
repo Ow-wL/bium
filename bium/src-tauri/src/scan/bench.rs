@@ -28,6 +28,28 @@ pub fn default_worker_count() -> usize {
     default_workers()
 }
 
+/// 진행 기록 한 줄: (경과 시간, 센 파일 크기 합, 센 파일 수).
+pub type ProgressSample = (Duration, u64, u64);
+
+/// 앱과 같은 스캔을 하며 진행 보고를 모두 기록한다. 남은 시간 예측이 얼마나 맞는지 보는 실험용.
+/// 돌려주는 값: (기록, 전체 걸린 시간, 드라이브 사용량)
+pub fn run_scan_logged(
+    root: &Path,
+) -> Result<(Vec<ProgressSample>, Duration, Option<u64>), String> {
+    let cancel = AtomicBool::new(false);
+    let estimate = super::volume::estimated_total_bytes(root);
+    let mut samples = Vec::new();
+    let started = Instant::now();
+    scan_with_workers(
+        root,
+        &cancel,
+        |p| samples.push((started.elapsed(), p.bytes_scanned, p.files_scanned)),
+        default_workers(),
+    )
+    .map_err(|err| format!("{err:?}"))?;
+    Ok((samples, started.elapsed(), estimate))
+}
+
 /// 실제 앱과 같은 스캔을 한 번 실행한다. `workers`가 없으면 앱과 같은 기본값.
 pub fn run_scan(root: &Path, workers: Option<usize>) -> Result<ScanReport, String> {
     let cancel = AtomicBool::new(false);

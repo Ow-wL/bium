@@ -64,6 +64,23 @@ fn main() {
                 }
             }
         }
+        "progress-log" => match bench::run_scan_logged(&path) {
+            // CSV: 경과 ms, 센 크기, 센 파일 수. 첫 줄에 전체 시간과 드라이브 사용량.
+            Ok((samples, total, estimate)) => {
+                println!(
+                    "# total_ms={} estimate_bytes={:?}",
+                    total.as_millis(),
+                    estimate
+                );
+                for (elapsed, bytes, files) in samples {
+                    println!("{},{bytes},{files}", elapsed.as_millis());
+                }
+            }
+            Err(err) => {
+                eprintln!("스캔 실패: {err}");
+                std::process::exit(1);
+            }
+        },
         "raw" => {
             let r = bench::run_raw(&path);
             println!("mode=raw path={}", path.display());
