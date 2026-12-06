@@ -4,7 +4,7 @@
 
 ## 현재 상태
 
-- **단계**: v0.1.1을 공개했다(2026-12-06, Latest, 첫 공개 버전. v0.1.0 초안은 사용자 결정으로 그대로 둔다). 지금은 v0.1.2(테마 선택 + 앱 안 자동 업데이트)를 작업 중이다. 코드와 문서는 끝났고 커밋 전이다. 사용자가 업데이트 서명 키를 만들어 GitHub Secrets에 넣었고(2026-12-06), 공개 키를 `tauri.conf.json`에 넣었다. 남은 것은 커밋·태그·릴리즈(사용자 요청 시)다. 그다음은 v0.2다.
+- **단계**: v0.1.1을 공개했다(2026-12-06, Latest, 첫 공개 버전. v0.1.0 초안은 사용자 결정으로 그대로 둔다). 지금은 v0.1.2(테마 선택 + 앱 안 자동 업데이트)를 작업 중이다. 코드와 문서는 끝났고 커밋 전이다. 사용자가 업데이트 서명 키를 만들어 GitHub Secrets에 넣었고(2026-12-06), 공개 키를 `tauri.conf.json`에 넣었다. 첫 태그 워크플로가 비밀번호 불일치로 서명에서 실패해 키를 다시 만들었고, 태그 `v0.1.2`를 새 공개 키 커밋으로 옮겨 다시 빌드한다. 남은 것은 초안 확인과 공개(사용자 요청 시)다. 그다음은 v0.2다.
 - **코드**: `bium/` 하위 폴더의 Tauri 2 + React + TypeScript 앱. 화면 스타일은 `bium/src/styles/tokens.css`의 CSS 변수를 따른다. 폴더를 골라 스캔하면 진행 상황(파일 수, 현재 폴더)이 보이고 취소할 수 있으며, 끝나면 총 용량·파일 수·부분 결과 여부를 요약하고, 폴더별 크기순 목록을 보여준다. 폴더를 눌러 들어가고 위치 표시줄로 돌아온다. 읽지 못한 항목은 경로와 이유를 목록으로 볼 수 있다.
 - **Git**: 저장소 루트는 `C:\work\RustProject`(문서 + `bium/`)이고 기본 브랜치는 `main`이다. 원격은 공개 저장소 https://github.com/Ow-wL/bium 이다. `docs/ai-engineering-trends.md`는 개인 학습 자료라 `.gitignore`로 제외했다.
 - **명세**: `docs/SPEC.md` 초안 v0.2. GPT 교차 검토를 한 차례 반영했다.
@@ -107,7 +107,7 @@ v0.1에서는 파일을 지우는 코드를 작성하지 않는다.
 ### 자동 업데이트 (F-COM-4)
 
 - 플러그인: Rust `tauri-plugin-updater` 2.14.1(데스크톱 대상만), npm `@tauri-apps/plugin-updater` 2.14.1. 권한은 `updater:allow-check`, `updater:allow-download-and-install`만.
-- 설정(`tauri.conf.json`): `bundle.createUpdaterArtifacts: true`, `bundle.windows.allowDowngrades: false`, `plugins.updater.endpoints` = `https://github.com/Ow-wL/bium/releases/latest/download/latest.json`, `requireSignedVersion: true`, `windows.installMode: "passive"`, `pubkey`(minisign 공개 키, 키 ID `D54DAF8A910FF626`).
+- 설정(`tauri.conf.json`): `bundle.createUpdaterArtifacts: true`, `bundle.windows.allowDowngrades: false`, `plugins.updater.endpoints` = `https://github.com/Ow-wL/bium/releases/latest/download/latest.json`, `requireSignedVersion: true`, `windows.installMode: "passive"`, `pubkey`(minisign 공개 키, 키 ID `E580ED17752D252C`).
 - 화면: `bium/src/features/update/useUpdate.ts`, `UpdateBanner.tsx`. 시작 후 한 번 확인(30초 제한). 새 버전이 있으면 헤더 아래 "새 버전 X가 나왔습니다 [나중에] [지금 업데이트]". 누르면 스캔 중인지 확인(스캔 중이면 시작하지 않고 안내) → 설정 저장 대기 → 받기(진행 막대, 크기를 모르면 움직이는 막대, 10분 제한) → "서명을 확인하고 설치를 시작합니다" → 앱 종료 → 설치 진행 창 → 앱 재실행. 실패하면 경고 배너와 [다시 시도]. "나중에"는 이번 실행 동안만 숨긴다. 자동 확인 실패는 화면에 띄우지 않는다.
 - 데이터: updater는 설치 파일을 `/P /UPDATE /R`로 실행한다. `installer.nsi`는 `/UPDATE`에서 이전 버전 제거를 건너뛰고 앱 데이터 삭제를 막는다. 설정 파일은 남는다.
 - 릴리즈 워크플로: tauri-action에 `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`(Secrets)를 주고 `uploadUpdaterJson: true`. 이어서 "Check updater manifest" 단계가 초안의 `latest.json`을 받아 버전(태그와 같음), `windows-x86_64`·`windows-x86_64-nsis` 항목, 설치 파일 주소(이 릴리즈의 `-setup.exe` 자산), 서명(같이 올라간 `.sig`와 같음)을 검사한다. tauri-action은 설치 파일 주소를 `https://api.github.com/repos/.../releases/assets/<번호>`로 넣는다(초안의 내려받기 주소는 공개 전 `untagged-...`라서). updater는 `Accept: application/octet-stream`으로 받으므로 이 주소로 받아진다.
@@ -117,10 +117,12 @@ v0.1에서는 파일을 지우는 코드를 작성하지 않는다.
 
 ### 서명 키 (사용자가 만들었다, 2026-12-06)
 
-1. `bium/`에서 `npx tauri signer generate -w "$env:USERPROFILE\.tauri\bium.key"`. 비밀번호를 정한다(빈 값 말고).
+1. `bium/`에서 `npx tauri signer generate -w "$env:USERPROFILE\.tauri\bium.key"`. 비밀번호를 정한다(빈 값 말고). 한/영 키가 영문 상태인지 확인한다(한글 상태면 화면에는 `*`만 보이고 자모가 입력된다).
 2. 공개 키(`bium.key.pub` 내용)를 `tauri.conf.json`의 `plugins.updater.pubkey`에 넣는다. 공개 키는 저장소에 올려도 된다.
-3. GitHub Secrets: `gh secret set TAURI_SIGNING_PRIVATE_KEY --repo Ow-wL/bium < "$env:USERPROFILE\.tauri\bium.key"`, `gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo Ow-wL/bium`(비밀번호 입력).
+3. GitHub Secrets: `gh secret set TAURI_SIGNING_PRIVATE_KEY --repo Ow-wL/bium --body (Get-Content -Raw "$env:USERPROFILE\.tauri\bium.key")`(PowerShell은 `<` 입력 연결을 지원하지 않는다), `gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo Ow-wL/bium`(비밀번호 입력).
 4. 개인 키 파일과 비밀번호를 비밀번호 관리자 등에 따로 백업한다. 잃으면 설치된 앱들이 자동 업데이트를 받을 수 없다.
+5. 비밀번호 확인: `bium/`에서 `npx tauri signer sign -f "$env:USERPROFILE\.tauri\bium.key" <아무 파일>`. 터미널에서 실행하면 비밀번호를 묻는다(입력이 없는 환경에서는 묻지 않고 빈 비밀번호로 처리한다).
+6. 첫 키(ID `D54DAF8A910FF626`)는 비밀번호가 맞지 않아 쓸 수 없었다(로컬 서명도 실패). 이 키를 믿는 설치본이 없어(v0.1.1 이하에는 updater가 없다) 키를 다시 만들고 공개 키를 바꿨다(ID `E580ED17752D252C`).
 
 ### 확인한 것 (2026-12-06)
 
@@ -347,3 +349,4 @@ Tauri 기본 제거 프로그램은 "Delete the application data" 체크박스�
 | 2026-12-06 | v0.1.1 릴리즈 공개(Latest, 첫 공개 버전). 비로그인 다운로드 링크 응답 200 확인. v0.1.0 초안은 그대로 둠 |
 | 2026-12-06 | v0.1.2 범위 결정(테마 선택 + 앱 안 자동 업데이트, 디자인 다듬기는 이후 버전에서). 설계안 GPT 교차 검토(수정 후 진행) 반영: 설정 저장 Rust 모듈, `data-theme` 테마와 숨긴 시작, updater 플러그인(다운그레이드 차단, 서명 버전 확인, 권한 축소, 스캔 중 설치 막기), 워크플로 `latest.json` 검사. 버전 0.1.2. 서명 키는 사용자가 만들 차례 |
 | 2026-12-06 | 사용자가 서명 키를 만들고 Secrets(`TAURI_SIGNING_PRIVATE_KEY`, `_PASSWORD`)를 등록. 공개 키(ID `D54DAF8A910FF626`)를 `tauri.conf.json`에 넣고 release 빌드·실행 확인. PowerShell 5.1이 `--`를 지워 `npm run tauri ... --` 형식이 깨지는 것을 발견해 문서를 `npx tauri ...`로 고침 |
+| 2026-12-06 | 태그 `v0.1.2` 워크플로(run 47574366725)가 서명에서 실패("Wrong password for that key", 테스트 38개와 설치 파일 빌드는 통과, 초안 없음). 로컬 서명으로도 비밀번호가 맞지 않아 사용자가 키를 다시 만들고 Secrets 재등록. 새 공개 키(ID `E580ED17752D252C`)로 교체하고 태그를 새 커밋으로 옮김 |
