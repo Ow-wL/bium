@@ -4,14 +4,16 @@ PC 저장 공간을 빠르게 파악하고, 안전하게 비우는 Windows 디�
 
 A Windows disk cleaner that shows what fills your PC and frees space safely. (English summary at the bottom.)
 
-> 지금은 **v0.1.x**(읽기 전용)입니다. 폴더를 스캔해 용량을 보여주기만 하고, 파일을 지우는 기능은 아직 없습니다.
+> 지금은 **v0.2**(읽기 전용)입니다. 폴더를 스캔해 용량을 보여주기만 하고, 파일을 지우는 기능은 아직 없습니다.
 
-![C:\Program Files를 스캔한 결과 화면: 총 용량, 파일 수, 크기순 폴더 목록](docs/images/scan-result.png)
+![C:\Program Files를 스캔한 결과 화면: 위에는 파일 종류별 색으로 칠한 트리맵, 아래에는 크기순 폴더 목록](docs/images/scan-result.png)
 
-## 할 수 있는 일 (v0.1)
+## 할 수 있는 일
 
 - 드라이브나 폴더를 골라 스캔하고, 폴더별 용량과 파일 수를 크기순으로 봅니다.
-- 폴더를 눌러 안으로 들어가고, 위치 표시줄로 돌아옵니다. 항목이 수십만 개인 폴더도 끊기지 않습니다.
+- 위에는 트리맵(사각형 크기 = 용량), 아래에는 크기순 목록이 함께 나옵니다(v0.2). 트리맵의 칸은 파일 종류(영상, 이미지, 오디오, 문서, 압축·디스크 이미지, 프로그램)별로 색이 다르고, 마우스를 올리면 이름, 크기, 현재 폴더와 전체 대비 비율이 보입니다.
+- 트리맵이나 목록에서 폴더를 눌러 안으로 들어가고, 위치 표시줄로 돌아옵니다. 항목이 수십만 개인 폴더도 끊기지 않습니다.
+- 트리맵에서 고른 항목은 목록에서도 표시되고(깊은 곳의 파일이면 그 파일을 품은 폴더 행), **탐색기에서 위치 보기**로 Windows 탐색기에서 그 항목을 선택한 채 엽니다(v0.2).
 - 스캔 중에는 확인한 파일 수, 경과 시간, (드라이브 전체일 때) 어림 진행률을 보여주고 언제든 취소할 수 있습니다.
 - 권한이 없어 읽지 못한 폴더는 건너뛰고, 그 목록과 이유를 따로 보여줍니다. 이런 결과는 "일부만 집계"로 표시합니다.
 - 심볼릭 링크·정션은 따라가지 않고, 이 PC에 내려받지 않은 클라우드(OneDrive 등) 파일은 내려받지 않습니다.
@@ -19,7 +21,7 @@ A Windows disk cleaner that shows what fills your PC and frees space safely. (En
 - 테마를 시스템 설정 따르기·밝게·어둡게 중에서 고를 수 있습니다(v0.1.2).
 - 새 버전이 나오면 앱이 알려 주고, **지금 업데이트**를 누르면 받아서 설치한 뒤 다시 열립니다(v0.1.2부터). 아래 "업데이트와 네트워크"를 참고하세요.
 
-앞으로의 계획(트리맵, 정리 추천, 중복 파일, 휴지통 삭제, 프로그램 제거와 잔여물 정리)은 [docs/SPEC.md](docs/SPEC.md) 3장에 있습니다.
+앞으로의 계획(정리 추천, 중복 파일, 휴지통 삭제, 프로그램 제거와 잔여물 정리)은 [docs/SPEC.md](docs/SPEC.md) 3장에 있습니다.
 
 ## 설치
 
@@ -79,6 +81,7 @@ Windows 설정 → 앱(또는 제어판의 프로그램 제거)에서 **Bium**�
 - [Tauri 2](https://tauri.app/) + Rust: 스캔, 집계, 조회, 설정 저장
 - Tauri updater 플러그인: 앱 안 자동 업데이트(서명 확인)
 - React + TypeScript + Vite: 화면
+- [d3-hierarchy](https://github.com/d3/d3-hierarchy): 트리맵 배치(squarify). 그릴 항목은 Rust가 크기순으로 골라 보낸다(지금 폴더의 1% 이상, 두 단계까지)
 - react-i18next: 한국어·영어
 - 글꼴: [Pretendard](https://github.com/orioncactus/pretendard) 1.3.9(앱에 포함)
 
@@ -109,7 +112,7 @@ npx tauri build --no-sign   # 설치 파일 빌드 (src-tauri/target/release/bun
 
 ## English summary
 
-Bium is a Windows disk cleaner built with Tauri 2, Rust, and React. **v0.1 is read-only**: it scans a drive or folder and lists folders by size, with progress, cancellation, a list of unreadable folders, and Korean/English UI. It does not follow symlinks or junctions and does not download cloud-only files.
+Bium is a Windows disk cleaner built with Tauri 2, Rust, and React. **v0.2 is read-only**: it scans a drive or folder and shows a treemap colored by file type above a size-sorted folder list, with progress, cancellation, a list of unreadable folders, and Korean/English UI. Click a folder in the treemap or the list to open it, and use **Show in File Explorer** to reveal the selected item. It does not follow symlinks or junctions and does not download cloud-only files.
 
 - Install: download `Bium_<version>_x64-setup.exe` from Releases. It installs per user without admin rights. The installer is not code-signed, so SmartScreen may warn you: choose **More info** → **Run anyway**, or build from source.
 - Uninstall: Windows Settings → Apps → Bium. "Delete the application data" is pre-checked when you uninstall from Windows Settings or run `uninstall.exe`, so everything the app created is removed, and the data folder is deleted permanently, not moved to the Recycle Bin (uncheck it to keep your data). Uninstalls started from inside the installer, such as upgrades, keep app data by default.
