@@ -179,6 +179,116 @@ export function revealItem(scanId: ScanId, nodeId: NodeId): Promise<void> {
   return invoke<void>("reveal_item", { scanId, nodeId });
 }
 
+// ---------- 정리 추천(v0.3, F-REC-1 ~ 4). Rust scan/recommend.rs, scan/locations.rs와 모양을 맞춘다. ----------
+
+/** 지우기 전에 다시 생각해야 하는 위치나 파일. 표시가 없다고 안전하다는 뜻은 아니다. */
+export type Caution = "windows" | "programFiles" | "programData" | "systemFile";
+
+export interface RecFile {
+  id: NodeId;
+  name: string;
+  /** 표시용 폴더 경로. 이 경로로는 어떤 작업도 요청하지 않는다. */
+  folder: string;
+  /** 논리 크기. */
+  size: number;
+  /** 수정 날짜(밀리초). 읽지 못했으면 null. */
+  modified: number | null;
+  category: FileCategory;
+  caution: Caution | null;
+}
+
+export interface RecList {
+  scanId: ScanId;
+  /** 조건에 맞는 파일 전체 수와 크기 합. items는 그중 큰 것부터 최대 limit개. */
+  matchedCount: number;
+  matchedSize: number;
+  /** 스캔이 취소됐거나 건너뛴 항목이 있어 일부만 본 결과. */
+  partial: boolean;
+  items: RecFile[];
+}
+
+/** 오래 수정되지 않음의 기준. Rust가 고정 일수(183/365/730/1095일)로 센다. */
+export const AGE_PERIODS = ["sixMonths", "oneYear", "twoYears", "threeYears"] as const;
+export type AgePeriod = (typeof AGE_PERIODS)[number];
+
+export function getLargeFiles(scanId: ScanId, limit: number): Promise<RecList> {
+  return invoke<RecList>("get_large_files", { scanId, limit });
+}
+
+export function getOldFiles(scanId: ScanId, period: AgePeriod, minSize: number, limit: number): Promise<RecList> {
+  return invoke<RecList>("get_old_files", { scanId, period, minSize, limit });
+}
+
+export const LOCATION_KINDS = ["userTemp", "windowsTemp", "downloads", "recycleBin"] as const;
+export type LocationKind = (typeof LOCATION_KINDS)[number];
+
+export type LocationStatus =
+  | "ok"
+  | "partial"
+  | "cancelled"
+  | "notFound"
+  | "accessDenied"
+  | "unavailable"
+  | "sameAsUserTemp"
+  | "failed";
+
+export interface LocationSummary {
+  kind: LocationKind;
+  /** 표시용 경로. 휴지통이나 위치를 구하지 못한 경우 null. */
+  path: string | null;
+  status: LocationStatus;
+  size: number;
+  /** 파일 수(휴지통은 항목 수). */
+  count: number;
+  skipped: number;
+}
+
+export interface TempFile {
+  index: number;
+  location: LocationKind;
+  name: string;
+  folder: string;
+  size: number;
+  modified: number | null;
+  category: FileCategory;
+  caution: Caution | null;
+}
+
+export interface LocationReport {
+  measureId: number;
+  measuredAt: number;
+  locations: LocationSummary[];
+  /** 두 임시 폴더를 합쳐 큰 것부터 최대 100개. */
+  tempFiles: TempFile[];
+}
+
+let inflightMeasure: { scanId: ScanId; promise: Promise<LocationReport> } | null = null;
+
+/**
+ * 임시 폴더·다운로드·휴지통을 측정한다. 경로는 Rust가 정하고 화면은 보내지 않는다.
+ * 같은 스캔 결과 화면에서 이미 측정 중이면 그 요청을 함께 기다린다(개발 모드의 effect 두 번 실행 등).
+ * 다른 스캔의 측정은 함께 쓰지 않는다(새 스캔이 시작되면 이전 측정은 취소되기 때문).
+ * 실패: { kind: "alreadyRunning" | "staleScan" | "cancelled" | "failed" }
+ */
+export function measureLocations(scanId: ScanId): Promise<LocationReport> {
+  if (inflightMeasure?.scanId === scanId) return inflightMeasure.promise;
+  const promise = invoke<LocationReport>("measure_locations", { scanId }).finally(() => {
+    if (inflightMeasure?.promise === promise) inflightMeasure = null;
+  });
+  inflightMeasure = { scanId, promise };
+  return promise;
+}
+
+/** 임시 폴더의 큰 파일을 탐색기에서 보여 준다. (측정 번호, 순번)만 보낸다. */
+export function revealTempFile(measureId: number, index: number): Promise<void> {
+  return invoke<void>("reveal_temp_file", { measureId, index });
+}
+
+/** 위치 폴더(또는 휴지통 창)를 탐색기로 연다. 위치 종류만 보낸다. */
+export function openLocation(kind: LocationKind): Promise<void> {
+  return invoke<void>("open_location", { kind });
+}
+
 /** invoke가 거부한 값을 ErrorInfo로 맞춘다. */
 export function toErrorInfo(reason: unknown): ErrorInfo {
   if (typeof reason === "object" && reason !== null && "kind" in reason) {

@@ -62,6 +62,11 @@ pub fn run() {
             commands::get_treemap,
             commands::locate_row,
             commands::reveal_item,
+            commands::get_large_files,
+            commands::get_old_files,
+            commands::measure_locations,
+            commands::reveal_temp_file,
+            commands::open_location,
             commands::get_settings,
             commands::set_settings,
         ])

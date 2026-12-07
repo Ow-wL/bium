@@ -3,14 +3,18 @@
 //! Tauri에 의존하지 않는다. 화면으로 보내는 일은 `send` 클로저로 받아서,
 //! 실제 앱에서는 Tauri Channel로, 테스트에서는 Vec에 모으는 식으로 바꿔 끼운다.
 
+use super::locations::{LocationReport, Measured};
+use super::recommend::{self, AgePeriod, RecList};
 use super::reveal::{RevealError, RevealTarget};
+use super::system_paths::SystemDirs;
 use super::treemap::{self, Treemap};
 use super::view::{self, ChildrenPage, QueryError, RowLocation, SkippedPage};
 use super::{NodeId, ROOT_ID, ScanError, ScanTree, scan, volume};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::SystemTime;
 
 /// 스캔마다 새로 붙는 번호. 화면과 주고받는 모든 요청·이벤트에 붙여,
 /// 이전 스캔의 이벤트나 항목 ID가 새 스캔에 섞이지 않게 한다.
@@ -103,6 +107,19 @@ pub enum StartError {
     SpawnFailed,
 }
 
+/// 위치 측정 실패 이유. JSON 모양: `{ "kind": "cancelled" }`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MeasureError {
+    /// 본 스캔 중이거나 이미 측정 중이다.
+    AlreadyRunning,
+    /// 요청한 화면의 스캔 결과가 이제 현재 결과가 아니다.
+    StaleScan,
+    /// 측정 중에 새 스캔이 시작되어 취소됐다. 결과는 버렸다.
+    Cancelled,
+    Failed,
+}
+
 /// 화면이 새로고침된 뒤 현재 상태를 다시 알아낼 때 쓴다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,6 +152,11 @@ struct Inner {
     next_scan_id: ScanId,
     running: Option<Running>,
     last: Option<Completed>,
+    /// 위치 측정(F-REC-3). 본 스캔과 번호를 따로 쓴다. 측정 중에도 본 스캔 결과는 그대로 조회할 수 있다.
+    next_measure_id: u64,
+    measuring: Option<Running>,
+    /// 마지막 측정의 번호와 임시 파일 목록의 실제 경로(탐색기에서 보기용).
+    temp_paths: Option<(u64, Vec<PathBuf>)>,
 }
 
 /// Tauri의 managed state로 등록되는 스캔 관리자.
@@ -142,6 +164,8 @@ struct Inner {
 #[derive(Default)]
 pub struct ScanService {
     inner: Mutex<Inner>,
+    /// 주의 표시에 쓰는 시스템 폴더 위치. 처음 쓸 때 한 번만 읽는다(잠금 밖에서).
+    system_dirs: OnceLock<SystemDirs>,
 }
 
 impl ScanService {
@@ -158,6 +182,10 @@ impl ScanService {
         let mut inner = self.lock();
         if inner.running.is_some() {
             return Err(StartError::AlreadyRunning);
+        }
+        // 위치 측정과 본 스캔이 함께 디스크를 읽지 않게, 새 스캔이 먼저다. 측정은 곧 멈추고 결과는 버려진다.
+        if let Some(measuring) = inner.measuring.take() {
+            measuring.cancel.store(true, Ordering::Relaxed);
         }
         inner.next_scan_id += 1;
         let scan_id = inner.next_scan_id;
@@ -269,6 +297,103 @@ impl ScanService {
             QueryError::StaleScan => RevealError::StaleScan,
             QueryError::InvalidNode | QueryError::NotADirectory => RevealError::InvalidNode,
         })
+    }
+
+    /// 크기 상위 파일(F-REC-1).
+    pub fn large_files(&self, scan_id: ScanId, limit: u32) -> Result<RecList, QueryError> {
+        let dirs = self.system_dirs();
+        self.with_result(scan_id, |tree| {
+            Ok(recommend::large_files(tree, scan_id, limit, dirs))
+        })
+    }
+
+    /// 오래 수정되지 않은 큰 파일(F-REC-2). 기준 시각은 요청을 받은 때다.
+    pub fn old_files(
+        &self,
+        scan_id: ScanId,
+        period: AgePeriod,
+        min_size: u64,
+        limit: u32,
+    ) -> Result<RecList, QueryError> {
+        let dirs = self.system_dirs();
+        let now = SystemTime::now();
+        self.with_result(scan_id, |tree| {
+            Ok(recommend::old_files(
+                tree, scan_id, now, period, min_size, limit, dirs,
+            ))
+        })
+    }
+
+    fn system_dirs(&self) -> &SystemDirs {
+        self.system_dirs.get_or_init(SystemDirs::current)
+    }
+
+    /// 위치 측정 하나를 예약한다. `scan_id`는 측정을 요청한 결과 화면의 스캔 번호다.
+    /// 그 결과가 이제 현재 결과가 아니면(새 스캔) 거절해, 이전 화면의 요청이 새 화면에 섞이지 않게 한다.
+    /// 본 스캔 중이거나 이미 측정 중이어도 거절한다.
+    pub fn reserve_measure(&self, scan_id: ScanId) -> Result<Reservation, MeasureError> {
+        let mut inner = self.lock();
+        if inner.running.is_some() || inner.measuring.is_some() {
+            return Err(MeasureError::AlreadyRunning);
+        }
+        if !inner.last.as_ref().is_some_and(|c| c.scan_id == scan_id) {
+            return Err(MeasureError::StaleScan);
+        }
+        inner.next_measure_id += 1;
+        let id = inner.next_measure_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        inner.measuring = Some(Running {
+            scan_id: id,
+            cancel: Arc::clone(&cancel),
+        });
+        Ok(Reservation {
+            scan_id: id,
+            cancel,
+        })
+    }
+
+    /// 측정이 끝나면 임시 파일 경로를 남기고 보고서를 돌려준다.
+    /// 그사이 취소됐거나(새 스캔 시작 포함) 다른 측정으로 바뀌었으면 `None`(결과를 버린다).
+    pub fn finish_measure(&self, measure_id: u64, measured: Measured) -> Option<LocationReport> {
+        let mut inner = self.lock();
+        let current = inner
+            .measuring
+            .as_ref()
+            .is_some_and(|m| m.scan_id == measure_id && !m.cancel.load(Ordering::Relaxed));
+        if inner
+            .measuring
+            .as_ref()
+            .is_some_and(|m| m.scan_id == measure_id)
+        {
+            inner.measuring = None;
+        }
+        if !current {
+            return None;
+        }
+        inner.temp_paths = Some((measure_id, measured.temp_paths));
+        Some(measured.report)
+    }
+
+    /// 측정 작업이 `finish_measure`에 닿지 못하고 끝났을 때(작업 스레드 패닉) 예약을 푼다.
+    /// 안 그러면 계속 "이미 측정 중"이 되어 다시 측정할 수 없다.
+    pub fn abandon_measure(&self, measure_id: u64) {
+        let mut inner = self.lock();
+        if inner
+            .measuring
+            .as_ref()
+            .is_some_and(|m| m.scan_id == measure_id)
+        {
+            inner.measuring = None;
+        }
+    }
+
+    /// 마지막 측정의 임시 파일 경로. 다른 측정의 번호면 `None`.
+    pub fn temp_file_path(&self, measure_id: u64, index: u32) -> Option<PathBuf> {
+        let inner = self.lock();
+        match &inner.temp_paths {
+            Some((id, paths)) if *id == measure_id => paths.get(index as usize).cloned(),
+            _ => None,
+        }
     }
 
     /// `scan_id`의 결과가 아직 현재 결과인지. 오래 걸리는 작업 끝에 다시 확인할 때 쓴다.
@@ -407,6 +532,70 @@ mod tests {
         let first = service.reserve().unwrap();
         assert_eq!(service.reserve().unwrap_err(), StartError::AlreadyRunning);
         assert_eq!(service.status().running_scan_id, Some(first.scan_id));
+    }
+
+    fn measured(id: u64) -> Measured {
+        Measured {
+            report: LocationReport {
+                measure_id: id,
+                measured_at: 0,
+                locations: Vec::new(),
+                temp_files: Vec::new(),
+            },
+            temp_paths: vec![PathBuf::from(r"C:\t\a.tmp")],
+        }
+    }
+
+    #[test]
+    fn measuring_keeps_results_and_yields_to_a_new_scan() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("a.bin"), b"abc").unwrap();
+        let service = ScanService::default();
+        run_and_collect(&service, tmp.path());
+        let scan_id = service.status().last_scan_id.unwrap();
+
+        // 측정 중에도 본 스캔 결과는 조회할 수 있다. 측정은 한 번에 하나.
+        assert_eq!(
+            service.reserve_measure(scan_id + 1).unwrap_err(),
+            MeasureError::StaleScan
+        );
+        let m = service.reserve_measure(scan_id).unwrap();
+        assert!(service.large_files(scan_id, 10).is_ok());
+        assert_eq!(
+            service.reserve_measure(scan_id).unwrap_err(),
+            MeasureError::AlreadyRunning
+        );
+        assert!(
+            service
+                .finish_measure(m.scan_id, measured(m.scan_id))
+                .is_some()
+        );
+        assert!(service.temp_file_path(m.scan_id, 0).is_some());
+        assert!(service.temp_file_path(m.scan_id, 1).is_none());
+        assert!(service.temp_file_path(m.scan_id + 1, 0).is_none());
+
+        // 새 스캔을 예약하면 진행 중인 측정은 취소되고 그 결과는 버려진다.
+        let m2 = service.reserve_measure(scan_id).unwrap();
+        let scan = service.reserve().unwrap();
+        assert!(m2.cancel.load(Ordering::Relaxed));
+        assert!(
+            service
+                .finish_measure(m2.scan_id, measured(m2.scan_id))
+                .is_none()
+        );
+        // 본 스캔 중에는 측정을 시작하지 않는다.
+        assert_eq!(
+            service.reserve_measure(scan_id).unwrap_err(),
+            MeasureError::AlreadyRunning
+        );
+        service.release(scan.scan_id);
+
+        // 작업이 끝을 알리지 못하고 사라져도(패닉) 예약을 풀면 다시 측정할 수 있다.
+        let m3 = service.reserve_measure(scan_id).unwrap();
+        service.abandon_measure(m3.scan_id + 1);
+        assert!(service.reserve_measure(scan_id).is_err());
+        service.abandon_measure(m3.scan_id);
+        assert!(service.reserve_measure(scan_id).is_ok());
     }
 
     #[test]

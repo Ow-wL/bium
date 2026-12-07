@@ -4,8 +4,13 @@
 //! 스캔은 전용 스레드를 만들어 넘긴 뒤 바로 돌아온다.
 
 use crate::scan::NodeId;
+use crate::scan::locations::{self, ChainError, Environment, LocationKind, LocationReport};
+use crate::scan::recommend::{AgePeriod, RecList};
 use crate::scan::reveal::RevealError;
-use crate::scan::service::{self, ScanEvent, ScanId, ScanService, ScanStatus, StartError};
+use crate::scan::service::{
+    self, MeasureError, ScanEvent, ScanId, ScanService, ScanStatus, StartError,
+};
+use crate::scan::system_paths;
 use crate::scan::treemap::Treemap;
 use crate::scan::view::{ChildrenPage, QueryError, RowLocation, SkippedPage};
 use crate::settings::{SaveError, Settings, SettingsStore};
@@ -122,6 +127,104 @@ pub async fn reveal_item(
     })
     .await
     .map_err(|_| RevealError::Failed)?
+}
+
+/// 크기 상위 파일(F-REC-1). 100만 항목을 한 번 훑으므로 메인 스레드를 피해 `async`로 둔다.
+#[tauri::command]
+pub async fn get_large_files(
+    scan_id: ScanId,
+    limit: u32,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<RecList, QueryError> {
+    service.large_files(scan_id, limit)
+}
+
+/// 오래 수정되지 않은 큰 파일(F-REC-2). 기간은 정해진 네 값 중 하나만 받는다.
+#[tauri::command]
+pub async fn get_old_files(
+    scan_id: ScanId,
+    period: AgePeriod,
+    min_size: u64,
+    limit: u32,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<RecList, QueryError> {
+    service.old_files(scan_id, period, min_size, limit)
+}
+
+/// 임시 폴더·다운로드·휴지통을 측정한다(F-REC-3). 끝날 때까지 기다렸다가 결과를 한 번에 돌려준다.
+/// 경로는 여기서 OS에 물어 정하고, 화면에서는 받지 않는다. `scan_id`는 요청한 결과 화면의 스캔 번호다.
+#[tauri::command]
+pub async fn measure_locations(
+    scan_id: ScanId,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<LocationReport, MeasureError> {
+    let reservation = service.reserve_measure(scan_id)?;
+    let id = reservation.scan_id;
+    let service = Arc::clone(service.inner());
+    let worker = Arc::clone(&service);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let measured = locations::measure(&Environment::current(), id, &reservation.cancel);
+        worker
+            .finish_measure(id, measured)
+            .ok_or(MeasureError::Cancelled)
+    })
+    .await;
+    result.unwrap_or_else(|_| {
+        // 작업 스레드가 패닉으로 끝났다. 예약을 풀어 다시 측정할 수 있게 한다.
+        service.abandon_measure(id);
+        Err(MeasureError::Failed)
+    })
+}
+
+/// 임시 폴더의 큰 파일을 탐색기에서 보여 준다. 화면은 (측정 번호, 순번)만 보낸다.
+/// 드라이브 맨 위부터 한 단계씩 링크가 끼어들지 않았는지 확인하고, 그사이 다시 측정하지 않았는지 본 뒤 연다.
+#[tauri::command]
+pub async fn reveal_temp_file(
+    measure_id: u64,
+    index: u32,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<(), RevealError> {
+    let path = service
+        .temp_file_path(measure_id, index)
+        .ok_or(RevealError::StaleScan)?;
+    let service = Arc::clone(service.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        locations::check_plain_file(&path).map_err(reveal_error)?;
+        if service.temp_file_path(measure_id, index).as_ref() != Some(&path) {
+            return Err(RevealError::StaleScan);
+        }
+        tauri_plugin_opener::reveal_item_in_dir(&path).map_err(|_| RevealError::Failed)
+    })
+    .await
+    .map_err(|_| RevealError::Failed)?
+}
+
+/// 위치 폴더(또는 휴지통 창)를 탐색기로 연다. 화면은 위치 종류만 보내고 경로는 여기서 다시 구한다.
+/// 폴더를 "선택한 채 보기"가 아니라 폴더 안을 연다. 파일을 실행하지는 않는다.
+/// 지금 권한으로 읽을 수 없는 폴더는 열지 않는다(탐색기의 "계속"이 폴더 권한을 영구히 바꿀 수 있다).
+#[tauri::command]
+pub async fn open_location(kind: LocationKind) -> Result<(), RevealError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if kind == LocationKind::RecycleBin {
+            return system_paths::open_recycle_bin().map_err(|_| RevealError::Failed);
+        }
+        let folder = Environment::current()
+            .folder(kind)
+            .ok_or(RevealError::Failed)?;
+        locations::check_readable_dir(&folder).map_err(reveal_error)?;
+        system_paths::explore_folder(&folder).map_err(|_| RevealError::Failed)
+    })
+    .await
+    .map_err(|_| RevealError::Failed)?
+}
+
+fn reveal_error(err: ChainError) -> RevealError {
+    match err {
+        ChainError::NotFound => RevealError::NotFound,
+        ChainError::AccessDenied => RevealError::AccessDenied,
+        ChainError::Changed => RevealError::Changed,
+        ChainError::Failed => RevealError::Failed,
+    }
 }
 
 /// 화면이 다시 뜰 때(새로고침 등) 실행 중인 스캔과 마지막 결과를 알아낸다.

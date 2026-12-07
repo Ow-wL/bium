@@ -42,6 +42,7 @@ const REVEAL_ERROR_KEYS = {
   invalidNode: "list.errors.invalidNode",
   notFound: "selection.errors.notFound",
   changed: "selection.errors.changed",
+  accessDenied: "selection.errors.accessDenied",
 } as const;
 type RevealErrorKey = (typeof REVEAL_ERROR_KEYS)[keyof typeof REVEAL_ERROR_KEYS] | "selection.errors.failed";
 

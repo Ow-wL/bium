@@ -5,6 +5,7 @@ import { locateRow, revealItem, toErrorInfo, type NodeId, type NodeInfo, type Sc
 import { FolderList, type RowHighlight, type ScrollRequest } from "./FolderList";
 import { kindLabel, TreemapView } from "./Treemap";
 import { SkippedList } from "./SkippedList";
+import { RecommendView } from "./Recommendations";
 import { revealErrorKey } from "./messages";
 import { selectionFromItem, selectionFromNode, type Selection } from "./selection";
 import { useTreemap } from "./useTreemap";
@@ -13,12 +14,16 @@ import { useTreemap } from "./useTreemap";
 const ROOT_ID = 0;
 
 /**
- * 스캔 결과 화면: 요약, 트리맵 카드(위치 표시줄 + 트리맵 + 범례), 목록 카드(선택 정보 줄 + 크기순 목록).
- * 지금 폴더와 선택을 여기서 들고 트리맵과 목록에 함께 내려 준다(F-VIZ-5).
+ * 스캔 결과 화면: 요약 아래에 두 탭.
+ * - 용량 지도: 트리맵 카드(위치 표시줄 + 트리맵 + 범례), 목록 카드(선택 정보 줄 + 크기순 목록).
+ *   지금 폴더와 선택을 여기서 들고 트리맵과 목록에 함께 내려 준다(F-VIZ-5).
+ * - 정리 추천(v0.3): 처음 열 때 만들고, 그 뒤에는 숨겼다 보였다만 해서 측정 결과와 고른 목록을 유지한다.
  */
 export function ScanResult({ scanId, summary }: { scanId: ScanId; summary: ScanSummary }) {
   const [folderId, setFolderId] = useState<NodeId | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [tab, setTab] = useState<Tab>("map");
+  const [recOpened, setRecOpened] = useState(false);
   const treemap = useTreemap(scanId, folderId);
   const location = useRowLocation(scanId, folderId, selection);
 
@@ -33,28 +38,88 @@ export function ScanResult({ scanId, summary }: { scanId: ScanId; summary: ScanS
     setSelection(selectionFromNode(current.folder, "nav"));
   }
 
+  function showTab(next: Tab) {
+    setTab(next);
+    if (next === "recommend") setRecOpened(true);
+  }
+
   return (
     <>
       <SummaryView scanId={scanId} summary={summary} />
-      <TreemapView
-        header={<FolderNav data={treemap.data} onGoUp={goUp} />}
-        state={treemap}
-        selectedId={selection?.id ?? null}
-        onOpenFolder={openFolder}
-        onSelect={(item) => setSelection(selectionFromItem(item, "map"))}
-      />
-      {/* 폴더를 바꾸면 key가 바뀌어 목록이 새로 만들어지고 스크롤도 맨 위로 간다. */}
-      <FolderList
-        key={folderId ?? "root"}
-        scanId={scanId}
-        folderId={folderId}
-        highlight={location.highlight}
-        scrollRequest={location.scrollRequest}
-        toolbar={<SelectionBar scanId={scanId} selection={selection} data={treemap.data} />}
-        onOpenFolder={openFolder}
-        onSelect={(item: NodeInfo) => setSelection(selectionFromNode(item, "list"))}
-      />
+      <ResultTabs tab={tab} onChange={showTab} />
+      <div id="panel-map" role="tabpanel" aria-labelledby="tab-map" className="result-panel" hidden={tab !== "map"}>
+        <TreemapView
+          header={<FolderNav data={treemap.data} onGoUp={goUp} />}
+          state={treemap}
+          selectedId={selection?.id ?? null}
+          onOpenFolder={openFolder}
+          onSelect={(item) => setSelection(selectionFromItem(item, "map"))}
+        />
+        {/* 폴더를 바꾸면 key가 바뀌어 목록이 새로 만들어지고 스크롤도 맨 위로 간다. */}
+        <FolderList
+          key={folderId ?? "root"}
+          scanId={scanId}
+          folderId={folderId}
+          highlight={location.highlight}
+          scrollRequest={location.scrollRequest}
+          toolbar={<SelectionBar scanId={scanId} selection={selection} data={treemap.data} />}
+          onOpenFolder={openFolder}
+          onSelect={(item: NodeInfo) => setSelection(selectionFromNode(item, "list"))}
+        />
+      </div>
+      {recOpened && (
+        <div
+          id="panel-recommend"
+          role="tabpanel"
+          aria-labelledby="tab-recommend"
+          className="result-panel"
+          hidden={tab !== "recommend"}
+        >
+          <RecommendView scanId={scanId} />
+        </div>
+      )}
     </>
+  );
+}
+
+type Tab = "map" | "recommend";
+const TABS: Tab[] = ["map", "recommend"];
+
+/** 결과 보기 탭. 왼쪽·오른쪽 화살표로도 옮길 수 있다(탭 목록의 일반적인 키보드 동작). */
+function ResultTabs({ tab, onChange }: { tab: Tab; onChange: (tab: Tab) => void }) {
+  const { t } = useTranslation();
+  const refs = useRef<Record<Tab, HTMLButtonElement | null>>({ map: null, recommend: null });
+
+  function onKeyDown(e: React.KeyboardEvent) {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const index = TABS.indexOf(tab);
+    const next = TABS[(index + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length];
+    onChange(next);
+    refs.current[next]?.focus();
+  }
+
+  return (
+    <div className="result-tabs" role="tablist" aria-label={t("tabs.label")} onKeyDown={onKeyDown}>
+      {TABS.map((id) => (
+        <button
+          key={id}
+          ref={(el) => {
+            refs.current[id] = el;
+          }}
+          id={`tab-${id}`}
+          type="button"
+          role="tab"
+          aria-selected={tab === id}
+          aria-controls={`panel-${id}`}
+          tabIndex={tab === id ? 0 : -1}
+          className={tab === id ? "is-active" : undefined}
+          onClick={() => onChange(id)}
+        >
+          {t(`tabs.${id}`)}
+        </button>
+      ))}
+    </div>
   );
 }
 
