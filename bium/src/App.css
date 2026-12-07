@@ -72,7 +72,7 @@ h3 {
   max-width: 1120px;
   min-height: 100%;
   margin: 0 auto;
-  padding: var(--space-5);
+  padding: var(--space-4) var(--space-5);
   display: flex;
   flex-direction: column;
 }
@@ -312,7 +312,7 @@ progress::-webkit-progress-value {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
 }
 
 /* 처음 화면: 가운데에 로고, 소개, 시작 버튼 */
@@ -419,27 +419,27 @@ progress::-webkit-progress-value {
   color: var(--color-text-muted);
 }
 
+/* 결과 요약(v0.2): 트리맵과 목록에 높이를 주려고 카드 대신 한두 줄로 줄였다 */
 .scan-summary {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-5);
+  padding: 0 var(--space-1);
 }
 
 .stats {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-5);
   margin: 0;
 }
 
 .stat {
-  min-width: 160px;
-  padding-right: var(--space-6);
-  margin-right: var(--space-6);
-  border-right: 1px solid var(--color-border);
-}
-
-.stat:last-child {
-  border-right: none;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
 }
 
 .stat dt {
@@ -448,15 +448,28 @@ progress::-webkit-progress-value {
 }
 
 .stat dd {
-  margin: 2px 0 0;
-  font-size: var(--text-2xl);
+  margin: 0;
+  font-size: var(--text-lg);
   font-weight: var(--weight-bold);
   letter-spacing: var(--tracking-tight);
-  line-height: 1.25;
   font-variant-numeric: tabular-nums;
 }
 
+.scan-summary .notice {
+  padding: 3px 10px;
+}
+
+.scan-summary .notice::before {
+  margin-top: 1px;
+}
+
+/* 읽지 못한 항목을 펼치면 목록이 줄 전체를 쓴다 */
+.scan-summary .skipped[open] {
+  flex-basis: 100%;
+}
+
 .scan-summary .note {
+  flex-basis: 100%;
   margin: 0;
   font-size: var(--text-xs);
   color: var(--color-text-subtle);
@@ -465,21 +478,24 @@ progress::-webkit-progress-value {
 /* ---------- 폴더 목록 ---------- */
 
 .folder-list {
-  flex: 1 0 auto;
-  min-height: 360px;
+  flex: 1 1 0;
+  /* 선택 정보 줄 + 머리 줄 + 행 3줄 이상 */
+  min-height: 216px;
   display: flex;
   flex-direction: column;
   padding: 0;
   overflow: hidden;
 }
 
+/* 위치 표시줄: 트리맵 카드의 맨 위. 트리맵과 목록이 함께 쓴다 */
 .breadcrumb {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
-  padding: 14px var(--space-5);
-  border-bottom: 1px solid var(--color-border);
+  min-height: 24px;
+  padding: 0 var(--space-1);
+  font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
 
@@ -500,14 +516,21 @@ progress::-webkit-progress-value {
 }
 
 .breadcrumb-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   margin-left: auto;
   font-size: var(--text-sm);
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
 }
 
-.folder-list > .notice {
-  margin: var(--space-3) var(--space-5) 0;
+/* "일부만 집계" 같은 주의 배지 */
+.badge.badge-warning {
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning-text);
+  box-shadow: inset 0 0 0 1px var(--color-warning-border);
+  cursor: help;
 }
 
 .folder-list > .empty {
@@ -554,6 +577,22 @@ progress::-webkit-progress-value {
   background-color: var(--color-surface-hover);
 }
 
+/* 선택(F-VIZ-5): 고른 항목 자신은 민트, 고른 항목을 품은 폴더(조상)는 옅게 */
+.folder-viewport .folder-row.is-selected {
+  background-color: var(--color-accent-soft);
+  box-shadow: inset 3px 0 0 var(--color-accent);
+}
+
+.folder-viewport .folder-row.is-ancestor {
+  background-color: var(--color-surface-hover);
+  box-shadow: inset 3px 0 0 var(--color-border-strong);
+}
+
+.head-count {
+  font-weight: var(--weight-regular);
+  color: var(--color-text-subtle);
+}
+
 .cell-name {
   display: flex;
   align-items: center;
@@ -572,6 +611,11 @@ progress::-webkit-progress-value {
 
 .cell-name > .link-button {
   font-weight: var(--weight-medium);
+}
+
+/* 파일·링크 이름도 버튼(키보드로 선택)이지만 폴더처럼 굵게 보이지 않게 한다 */
+.cell-name > .item-name {
+  font-weight: var(--weight-regular);
 }
 
 .cell-name .label {
@@ -671,4 +715,312 @@ progress::-webkit-progress-value {
   display: flex;
   align-items: center;
   gap: var(--space-3);
+}
+
+/* ---------- 트리맵(v0.2) ---------- */
+
+.treemap-card {
+  flex: 1.6 1 0;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+}
+
+/* 그림 영역과 그 위에 겹치는 안내 문구를 담는 틀 */
+.treemap-stage {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-height: 160px;
+}
+
+/* 바탕은 카드와 같은 색이라 칸 사이 틈이 깔끔한 흰 줄(어두운 테마에서는 카드 색)로 보인다 */
+.treemap-area {
+  position: relative;
+  flex: 1 1 0;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface);
+  user-select: none;
+}
+
+.treemap-message {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 80%;
+  margin: 0;
+  text-align: center;
+  pointer-events: none;
+}
+
+.tm-box {
+  position: absolute;
+  box-sizing: border-box;
+  overflow: hidden;
+  border-radius: 3px;
+  cursor: pointer;
+  color: var(--tm-label);
+  transition: filter 80ms ease;
+}
+
+.tm-box.is-tiny {
+  border-radius: 1px;
+}
+
+/* 말단 칸: 위쪽을 살짝 밝게 해 평평한 색 판보다 덜 딱딱해 보이게 한다 */
+.tm-box:not(.is-open) {
+  background-image: linear-gradient(180deg, var(--tm-sheen), transparent 48px);
+}
+
+.tm-box:not(.is-open):not(.is-rest):hover {
+  filter: brightness(1.06);
+}
+
+/* 펼친 폴더: 옅은 면 + 가는 테두리. 안의 칸들이 주인공이 되게 한다 */
+.tm-box.is-open {
+  background-color: var(--tm-open-bg);
+  box-shadow: inset 0 0 0 1px var(--tm-open-line);
+}
+
+.tm-box.is-folder,
+.swatch.is-folder {
+  background-color: var(--cat-folder);
+}
+
+/* 작은 항목 묶음: "기타 파일"(회색)과 헷갈리지 않게 빗금 */
+.tm-box.is-rest,
+.swatch.is-rest {
+  cursor: default;
+  background-color: var(--tm-rest);
+  background-image: repeating-linear-gradient(
+    135deg,
+    var(--tm-rest-line) 0 1px,
+    transparent 1px 5px
+  );
+}
+
+.cat-video {
+  background-color: var(--cat-video);
+}
+.cat-image {
+  background-color: var(--cat-image);
+}
+.cat-audio {
+  background-color: var(--cat-audio);
+}
+.cat-document {
+  background-color: var(--cat-document);
+}
+.cat-archive {
+  background-color: var(--cat-archive);
+}
+.cat-program {
+  background-color: var(--cat-program);
+}
+.cat-other {
+  background-color: var(--cat-other);
+}
+
+/* 이름표: 말단 칸은 이름 아래에 크기, 펼친 폴더는 이름 줄 한 줄에 이름과 크기 */
+.tm-label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 8px;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+/* 지금 폴더 바로 아래 칸: 한눈에 읽히도록 크게 */
+.tm-box.is-top > .tm-label {
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.tm-box.is-open > .tm-label {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 8px;
+}
+
+.tm-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: var(--weight-medium);
+}
+
+.tm-box.is-open .tm-name {
+  font-weight: var(--weight-strong);
+  color: var(--color-text);
+}
+
+.tm-size {
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 이름 줄이 좁으면 크기 글자가 먼저 줄어든다. 이름이 사라지면 무슨 폴더인지 알 수 없다. */
+.tm-box.is-open .tm-name {
+  flex: 0 1 auto;
+  min-width: min(100%, 4.5em);
+}
+
+.tm-box.is-open .tm-size {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 1;
+  color: var(--color-text-muted);
+}
+
+.treemap-hover,
+.treemap-selected {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  border-radius: 4px;
+}
+
+.treemap-hover {
+  box-shadow: inset 0 0 0 2px var(--tm-hover);
+}
+
+/* 선택: 민트 테두리 바깥에 바탕색 테두리를 둘러 어떤 칸 색 위에서도 보이게 한다 */
+.treemap-selected {
+  box-shadow: 0 0 0 2px var(--color-surface), inset 0 0 0 2px var(--color-accent);
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.treemap-tooltip {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-pop);
+  pointer-events: none;
+  overflow-wrap: anywhere;
+}
+
+.tip-name {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+  color: var(--color-text);
+}
+
+.tip-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tip-size {
+  margin-top: 2px;
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-tight);
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.tip-share {
+  font-variant-numeric: tabular-nums;
+}
+
+.tip-action {
+  align-self: stretch;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-accent-text);
+  font-weight: var(--weight-medium);
+}
+
+.treemap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) 14px;
+  margin: 0;
+  padding: 0 2px;
+  list-style: none;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.treemap-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.swatch {
+  flex: none;
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+/* ---------- 선택 정보 줄(목록 카드의 맨 위) ---------- */
+
+.selection-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-5);
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.selection-info {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+}
+
+.selection-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: var(--weight-strong);
+}
+
+.selection-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.selection-actions .btn {
+  height: 32px;
+}
+
+.selection-error {
+  max-width: 420px;
+  font-size: var(--text-sm);
+  color: var(--color-warning-text);
 }

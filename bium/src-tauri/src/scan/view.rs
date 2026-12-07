@@ -3,6 +3,7 @@
 //! 전체 목록을 한 번에 보내지 않고 화면이 요청한 구간만 만든다(SPEC 2장).
 //! 이름은 표시용으로만 문자열로 바꾸며, 화면은 항목을 가리킬 때 항상 ID를 쓴다.
 
+use super::category::FileCategory;
 use super::{NodeId, NodeKind, ScanTree, SkipReason, is_cloud_not_local};
 use serde::Serialize;
 
@@ -20,10 +21,12 @@ pub struct NodeInfo {
     pub file_count: u64,
     pub incomplete: bool,
     pub cloud_not_local: bool,
+    /// 파일 종류(F-VIZ-4). 파일만 있고 폴더·링크는 `None`.
+    pub category: Option<&'static str>,
 }
 
 impl NodeInfo {
-    fn of(tree: &ScanTree, id: NodeId) -> Self {
+    pub(super) fn of(tree: &ScanTree, id: NodeId) -> Self {
         let node = &tree.nodes[id as usize];
         let name = if node.parent.is_none() {
             tree.root_path.to_string_lossy().into_owned()
@@ -42,8 +45,20 @@ impl NodeInfo {
             file_count: node.file_count,
             incomplete: node.incomplete,
             cloud_not_local: is_cloud_not_local(node.attributes),
+            category: (node.kind == NodeKind::File).then(|| FileCategory::of(&node.name).as_str()),
         }
     }
+}
+
+/// 루트부터 `id`까지의 위치 표시줄(마지막이 `id`).
+pub(super) fn breadcrumb(tree: &ScanTree, id: NodeId) -> Vec<Crumb> {
+    tree.ancestors_and_self(id)
+        .into_iter()
+        .map(|id| Crumb {
+            id,
+            name: NodeInfo::of(tree, id).name,
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -96,6 +111,31 @@ pub enum QueryError {
     NotADirectory,
 }
 
+/// 목록에서 `node`가 보일 행. `node`가 폴더 바로 아래가 아니면 그 항목을 품은 바로 아래 항목의 행이다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowLocation {
+    pub row: u32,
+    /// 그 행의 항목 ID(`node` 자신이거나 그 조상).
+    pub child_id: NodeId,
+}
+
+/// `folder`의 목록에서 `node`가 속한 행을 찾는다. `node`가 `folder` 아래에 없으면 `None`.
+pub fn locate_row(
+    tree: &ScanTree,
+    folder: NodeId,
+    node: NodeId,
+) -> Result<Option<RowLocation>, QueryError> {
+    let dir = tree.node(folder).ok_or(QueryError::InvalidNode)?;
+    if dir.kind != NodeKind::Dir {
+        return Err(QueryError::NotADirectory);
+    }
+    tree.node(node).ok_or(QueryError::InvalidNode)?;
+    Ok(tree
+        .child_row(folder, node)
+        .map(|(row, child_id)| RowLocation { row, child_id }))
+}
+
 /// `[offset, offset + limit)` 구간을 `total` 안으로 잘라 돌려준다. 덧셈 넘침이 없도록 남은 개수로 자른다.
 fn page_range(total: usize, offset: u32, limit: u32) -> std::ops::Range<usize> {
     let start = (offset as usize).min(total);
@@ -124,14 +164,7 @@ pub fn children_page(
         .iter()
         .map(|&id| NodeInfo::of(tree, id))
         .collect();
-    let breadcrumb = tree
-        .ancestors_and_self(parent)
-        .into_iter()
-        .map(|id| Crumb {
-            id,
-            name: NodeInfo::of(tree, id).name,
-        })
-        .collect();
+    let breadcrumb = breadcrumb(tree, parent);
 
     Ok(ChildrenPage {
         scan_id,

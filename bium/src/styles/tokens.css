@@ -73,6 +73,26 @@
   --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.04);
   --shadow-button: 0 1px 2px rgba(20, 33, 61, 0.18);
 
+  /* 떠 있는 작은 창(툴팁) */
+  --shadow-pop: 0 8px 24px rgba(16, 24, 40, 0.12), 0 2px 6px rgba(16, 24, 40, 0.06);
+
+  /* 트리맵(v0.2): 파일 종류별 색(F-VIZ-4). 밝기를 비슷하게 맞춘 파스텔이라 한 색만 튀지 않고, 글자(--tm-label)가 위에서 읽힌다 */
+  --cat-video: #919ef4;
+  --cat-image: #67cfb4;
+  --cat-audio: #f4c173;
+  --cat-document: #78bdec;
+  --cat-archive: #c8a4e2;
+  --cat-program: #f29e96;
+  --cat-other: #cdd3db;
+  --cat-folder: #a9b9d3;
+  --tm-open-bg: #f1f4f8;
+  --tm-open-line: #e0e5ec;
+  --tm-rest: #e9edf2;
+  --tm-rest-line: #dde2e9;
+  --tm-sheen: rgba(255, 255, 255, 0.28);
+  --tm-hover: rgba(20, 27, 45, 0.6);
+  --tm-label: #101828;
+
   /* 목록 행 높이는 FolderList.tsx의 ROW_HEIGHT와 같아야 한다 */
   --row-height: 40px;
 }
@@ -104,4 +124,22 @@
 
   --shadow-card: none;
   --shadow-button: none;
+
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.45);
+
+  --cat-video: #5d6bd0;
+  --cat-image: #2a9c86;
+  --cat-audio: #bc8a36;
+  --cat-document: #3888c3;
+  --cat-archive: #9065b4;
+  --cat-program: #bc5e56;
+  --cat-other: #4e586b;
+  --cat-folder: #44587e;
+  --tm-open-bg: #19233a;
+  --tm-open-line: #26324a;
+  --tm-rest: #1e2940;
+  --tm-rest-line: #273450;
+  --tm-sheen: rgba(255, 255, 255, 0.07);
+  --tm-hover: rgba(232, 236, 243, 0.75);
+  --tm-label: #f2f4f8;
 }

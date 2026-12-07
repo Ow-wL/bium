@@ -134,6 +134,31 @@ impl ScanTree {
         chain
     }
 
+    /// 자식 목록의 순서: 크기 내림차순 → 이름 오름차순 → ID 오름차순.
+    /// 마지막 기준까지 두어 같은 결과에서는 순서가 항상 같다. 색인 정렬과 행 위치 찾기(`child_row`)가 함께 쓴다.
+    pub(super) fn child_order(&self, a: NodeId, b: NodeId) -> std::cmp::Ordering {
+        let (node_a, node_b) = (&self.nodes[a as usize], &self.nodes[b as usize]);
+        node_b
+            .size
+            .cmp(&node_a.size)
+            .then_with(|| node_a.name.cmp(&node_b.name))
+            .then(a.cmp(&b))
+    }
+
+    /// `folder` 바로 아래 항목 중 `id`(또는 `id`를 품은 조상)의 위치와 그 항목의 ID. 목록의 행 번호와 같다.
+    /// `id`가 `folder` 자신이거나 `folder` 아래에 없으면 `None`.
+    /// 자식 구간이 정렬돼 있으므로 이진 탐색으로 찾는다(넓은 폴더에서도 빠르다).
+    pub fn child_row(&self, folder: NodeId, id: NodeId) -> Option<(u32, NodeId)> {
+        let chain = self.ancestors_and_self(id);
+        let pos = chain.iter().position(|&n| n == folder)?;
+        let child = *chain.get(pos + 1)?;
+        let row = self
+            .children(folder)
+            .binary_search_by(|&probe| self.child_order(probe, child))
+            .ok()?;
+        Some((row as u32, child))
+    }
+
     /// 부모별 자식 색인을 만든다. 집계(`aggregate`)로 폴더 크기가 확정된 뒤에 부른다.
     ///
     /// 부모마다 Vec을 따로 두는 대신, 모든 자식 ID를 한 배열에 부모 순서대로 모으고
@@ -163,18 +188,10 @@ impl ScanTree {
             }
         }
 
-        // 4) 구간마다 크기 내림차순 → 이름 오름차순 → ID 오름차순으로 정렬한다.
-        //    마지막 기준까지 두어 같은 결과에서는 순서가 항상 같다.
+        // 4) 구간마다 `child_order` 순서(크기 내림차순 → 이름 → ID)로 정렬한다.
         for parent in 0..n {
             let range = offsets[parent] as usize..offsets[parent + 1] as usize;
-            ids[range].sort_unstable_by(|&a, &b| {
-                let (node_a, node_b) = (&self.nodes[a as usize], &self.nodes[b as usize]);
-                node_b
-                    .size
-                    .cmp(&node_a.size)
-                    .then_with(|| node_a.name.cmp(&node_b.name))
-                    .then(a.cmp(&b))
-            });
+            ids[range].sort_unstable_by(|&a, &b| self.child_order(a, b));
         }
 
         self.child_offsets = offsets;

@@ -11,18 +11,36 @@ const ROW_HEIGHT = 40;
 /** 보이는 범위 위아래로 미리 그려 둘 행 수. 빠르게 스크롤할 때 빈칸이 덜 보인다. */
 const OVERSCAN = 10;
 
+/** 목록에서 강조할 행. `exact`가 거짓이면 선택한 항목이 이 행(폴더) 안쪽 깊은 곳에 있다는 뜻이다. */
+export interface RowHighlight {
+  row: number;
+  exact: boolean;
+}
+
+/** 이 행이 보이도록 스크롤해 달라는 요청. 같은 행을 다시 요청할 수 있게 번호(nonce)를 붙인다. */
+export interface ScrollRequest {
+  row: number;
+  nonce: number;
+}
+
 interface FolderListProps {
   scanId: ScanId;
   /** 보고 있는 폴더. null이면 루트. */
   folderId: NodeId | null;
+  highlight: RowHighlight | null;
+  scrollRequest: ScrollRequest | null;
+  /** 카드 맨 위에 둘 내용(선택 정보 줄). */
+  toolbar?: React.ReactNode;
   onOpenFolder: (id: NodeId) => void;
+  onSelect: (item: NodeInfo) => void;
 }
 
 /**
  * 폴더의 바로 아래 항목을 크기순으로 보여준다(F-SCAN-3).
  * 항목이 수십만 개여도 화면에 보이는 행만 그린다(가상 스크롤).
+ * 행을 누르면 선택하고(F-VIZ-5), 폴더 이름을 누르거나 행을 두 번 누르면 그 폴더로 들어간다.
  */
-export function FolderList({ scanId, folderId, onOpenFolder }: FolderListProps) {
+export function FolderList({ scanId, folderId, highlight, scrollRequest, toolbar, onOpenFolder, onSelect }: FolderListProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en";
   const { header, error, ensureRows, rowAt } = useChildPages(scanId, folderId);
@@ -30,6 +48,7 @@ export function FolderList({ scanId, folderId, onOpenFolder }: FolderListProps) 
   const viewportRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
+  const appliedScrollRef = useRef<number | null>(null);
 
   // 창 크기가 바뀌면 목록 영역 높이도 바뀐다.
   useEffect(() => {
@@ -42,6 +61,20 @@ export function FolderList({ scanId, folderId, onOpenFolder }: FolderListProps) 
   }, []);
 
   const total = header?.total ?? 0;
+
+  // 트리맵이나 위치 표시줄에서 고른 항목의 행이 안 보이면 그 행으로 스크롤한다. 요청마다 한 번만 한다.
+  useEffect(() => {
+    const element = viewportRef.current;
+    if (!element || !scrollRequest || viewportHeight === 0 || total === 0) return;
+    if (appliedScrollRef.current === scrollRequest.nonce) return;
+    appliedScrollRef.current = scrollRequest.nonce;
+    const top = scrollRequest.row * ROW_HEIGHT;
+    const visible = top >= element.scrollTop && top + ROW_HEIGHT <= element.scrollTop + viewportHeight;
+    if (!visible) {
+      element.scrollTop = Math.max(0, top - viewportHeight / 2 + ROW_HEIGHT / 2);
+    }
+  }, [scrollRequest, viewportHeight, total]);
+
   const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
   const last = Math.min(total - 1, Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + OVERSCAN);
 
@@ -61,10 +94,25 @@ export function FolderList({ scanId, folderId, onOpenFolder }: FolderListProps) 
   const rows: React.ReactNode[] = [];
   for (let row = first; row <= last; row++) {
     const item = rowAt(row);
+    const marked = highlight?.row === row ? (highlight.exact ? " is-selected" : " is-ancestor") : "";
     rows.push(
-      <div key={row} className="folder-row" role="row" style={{ top: row * ROW_HEIGHT, height: ROW_HEIGHT }}>
+      <div
+        key={row}
+        className={`folder-row${marked}`}
+        role="row"
+        aria-selected={highlight?.row === row && highlight.exact}
+        style={{ top: row * ROW_HEIGHT, height: ROW_HEIGHT }}
+        onClick={() => item && onSelect(item)}
+        onDoubleClick={() => item?.kind === "dir" && onOpenFolder(item.id)}
+      >
         {item ? (
-          <RowContent item={item} parentSize={parent?.size ?? 0} locale={locale} onOpenFolder={onOpenFolder} />
+          <RowContent
+            item={item}
+            parentSize={parent?.size ?? 0}
+            locale={locale}
+            onOpenFolder={onOpenFolder}
+            onSelect={onSelect}
+          />
         ) : (
           <span className="muted">{t("list.loading")}</span>
         )}
@@ -74,39 +122,17 @@ export function FolderList({ scanId, folderId, onOpenFolder }: FolderListProps) 
 
   return (
     <div className="card folder-list">
-      {header && (
-        <nav className="breadcrumb" aria-label={t("list.location")}>
-          {header.breadcrumb.map((crumb, index) => {
-            const isCurrent = index === header.breadcrumb.length - 1;
-            return (
-              <span key={crumb.id}>
-                {index > 0 && (
-                  <span className="separator" aria-hidden="true">
-                    {" › "}
-                  </span>
-                )}
-                {isCurrent ? (
-                  <strong aria-current="location">{crumb.name}</strong>
-                ) : (
-                  <button type="button" className="link-button" onClick={() => onOpenFolder(crumb.id)}>
-                    {crumb.name}
-                  </button>
-                )}
-              </span>
-            );
-          })}
-          <span className="breadcrumb-meta">
-            {formatBytes(header.parent.size, locale)} · {t("list.itemCount", { n: formatNumber(total, locale) })}
-          </span>
-        </nav>
-      )}
-      {parent?.incomplete && total > 0 && <p className="notice">{t("list.incompleteNotice")}</p>}
+      {toolbar}
+      {/* 지금 폴더를 끝까지 읽지 못했다는 안내는 위치 표시줄의 배지로 옮겼다(목록 높이를 아끼려고). */}
       {header && total === 0 && (
         <p className="muted empty">{parent?.incomplete ? t("list.emptyIncomplete") : t("list.empty")}</p>
       )}
 
       <div className="folder-row folder-row-head" role="row">
-        <span role="columnheader">{t("list.name")}</span>
+        <span role="columnheader">
+          {t("list.name")}
+          {header && <span className="head-count"> · {t("list.itemCount", { n: formatNumber(total, locale) })}</span>}
+        </span>
         <span role="columnheader">{t("list.size")}</span>
         <span role="columnheader">{t("list.share")}</span>
         <span role="columnheader">{t("list.files")}</span>
@@ -130,11 +156,13 @@ function RowContent({
   parentSize,
   locale,
   onOpenFolder,
+  onSelect,
 }: {
   item: NodeInfo;
   parentSize: number;
   locale: string;
   onOpenFolder: (id: NodeId) => void;
+  onSelect: (item: NodeInfo) => void;
 }) {
   const { t } = useTranslation();
   const share = parentSize > 0 ? item.size / parentSize : null;
@@ -143,15 +171,32 @@ function RowContent({
     <>
       <span className="cell-name" title={item.name}>
         {item.kind === "dir" ? (
-          <button type="button" className="link-button" onClick={() => onOpenFolder(item.id)}>
+          // 폴더 이름: 들어가기. 행의 선택 처리까지 가지 않게 막는다.
+          <button
+            type="button"
+            className="link-button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenFolder(item.id);
+            }}
+          >
             <FolderIcon />
             <span className="label">{item.name}</span>
           </button>
         ) : (
-          <span className="item-name">
+          // 파일·링크 이름: 선택. 키보드(Tab, Enter)로도 고를 수 있게 버튼으로 둔다.
+          <button
+            type="button"
+            className="link-button item-name"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelect(item);
+            }}
+          >
             {item.kind === "link" ? <LinkIcon /> : <FileIcon />}
+            {item.category && <span className={`swatch cat-${item.category}`} aria-hidden="true" />}
             <span className="label">{item.name}</span>
-          </span>
+          </button>
         )}
         {item.incomplete && <span className="badge">{t("list.badgeIncomplete")}</span>}
         {item.kind === "link" && <span className="badge">{t("list.badgeLink")}</span>}

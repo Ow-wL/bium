@@ -3,10 +3,9 @@ import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { formatBytes, formatDuration, formatNumber, formatPercent } from "../../lib/format";
 import { useScan } from "./useScan";
-import { FolderList } from "./FolderList";
-import { SkippedList } from "./SkippedList";
+import { ScanResult } from "./ScanResult";
 import { scanErrorKey } from "./messages";
-import type { ErrorInfo, NodeId, ScanId, ScanSummary } from "./api";
+import type { ErrorInfo } from "./api";
 import logoUrl from "../../assets/logo.svg";
 
 type ScanState = ReturnType<typeof useScan>["state"];
@@ -149,46 +148,6 @@ function Elapsed({ since }: { since: number }) {
     return () => clearInterval(timer);
   }, []);
   return <p>{t("scan.elapsed", { time: formatDuration(now - since) })}</p>;
-}
-
-function ScanResult({ scanId, summary }: { scanId: ScanId; summary: ScanSummary }) {
-  // 지금 보고 있는 폴더. 목록 밖에 두어 v0.2 트리맵과 함께 쓸 수 있게 한다(F-VIZ-5).
-  const [folderId, setFolderId] = useState<NodeId | null>(null);
-
-  return (
-    <>
-      <SummaryView scanId={scanId} summary={summary} />
-      {/* 폴더를 바꾸면 key가 바뀌어 목록이 새로 만들어지고 스크롤도 맨 위로 간다. */}
-      <FolderList key={folderId ?? "root"} scanId={scanId} folderId={folderId} onOpenFolder={setFolderId} />
-    </>
-  );
-}
-
-function SummaryView({ scanId, summary }: { scanId: ScanId; summary: ScanSummary }) {
-  const { t, i18n } = useTranslation();
-  const locale = i18n.resolvedLanguage ?? "en";
-
-  return (
-    <div className="card scan-summary">
-      <dl className="stats">
-        <div className="stat">
-          <dt>{t("scan.totalSize")}</dt>
-          <dd>{formatBytes(summary.totalSize, locale)}</dd>
-        </div>
-        <div className="stat">
-          <dt>{t("scan.fileCount")}</dt>
-          <dd>{formatNumber(summary.fileCount, locale)}</dd>
-        </div>
-      </dl>
-      {summary.cancelled ? (
-        <p className="notice">{t("scan.partialCancelled")}</p>
-      ) : summary.partial ? (
-        <p className="notice">{t("scan.partialSkipped", { n: formatNumber(summary.skippedCount, locale) })}</p>
-      ) : null}
-      {summary.skippedCount > 0 && <SkippedList scanId={scanId} count={summary.skippedCount} />}
-      <p className="note">{t("scan.logicalSizeNote")}</p>
-    </div>
-  );
 }
 
 function ErrorView({ error }: { error: ErrorInfo }) {

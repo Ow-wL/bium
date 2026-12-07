@@ -71,7 +71,13 @@ export interface NodeInfo {
   fileCount: number;
   incomplete: boolean;
   cloudNotLocal: boolean;
+  /** 파일 종류(F-VIZ-4). 파일만 있고 폴더·링크는 null. */
+  category: FileCategory | null;
 }
+
+/** Rust scan/category.rs의 FileCategory::as_str()와 같은 값. */
+export const FILE_CATEGORIES = ["video", "image", "audio", "document", "archive", "program", "other"] as const;
+export type FileCategory = (typeof FILE_CATEGORIES)[number];
 
 export interface Crumb {
   id: NodeId;
@@ -113,6 +119,64 @@ export function getChildren(
 
 export function getSkipped(scanId: ScanId, offset: number, limit: number): Promise<SkippedPage> {
   return invoke<SkippedPage>("get_skipped", { scanId, offset, limit });
+}
+
+/** 트리맵 칸 하나. 실제 항목이거나, 폴더 안에서 고르지 않은 항목을 묶은 "나머지"(kind = "rest", id = null). */
+export interface TreemapItem {
+  id: NodeId | null;
+  /** 같은 응답의 items 안에서 부모의 위치. 대상 폴더 바로 아래면 null. 부모는 항상 자식보다 앞에 있다. */
+  parent: number | null;
+  name: string;
+  kind: "dir" | "file" | "link" | "rest";
+  category: FileCategory | null;
+  size: number;
+  fileCount: number;
+  incomplete: boolean;
+  cloudNotLocal: boolean;
+  /** 안의 항목을 하나 이상 골라 펼친 폴더. */
+  expanded: boolean;
+  /** "나머지" 칸이 묶은 항목 수. */
+  restCount: number;
+}
+
+export interface Treemap {
+  scanId: ScanId;
+  folder: NodeInfo;
+  breadcrumb: Crumb[];
+  /** 스캔 전체 크기(전체 대비 비율용). */
+  totalSize: number;
+  items: TreemapItem[];
+  truncated: boolean;
+}
+
+/** 트리맵에 그릴 항목을 가져온다. Rust가 큰 항목부터 최대 maxNodes개(상한 3000)를, maxDepth 단계(상한 6)까지 고른다. */
+export function getTreemap(
+  scanId: ScanId,
+  nodeId: NodeId | null,
+  maxNodes: number,
+  minShare: number,
+  maxDepth: number,
+): Promise<Treemap> {
+  return invoke<Treemap>("get_treemap", { scanId, nodeId, maxNodes, minShare, maxDepth });
+}
+
+export interface RowLocation {
+  row: number;
+  /** 그 행의 항목(찾는 항목 자신이거나 그 조상). */
+  childId: NodeId;
+}
+
+/** folderId 목록에서 nodeId(또는 그 조상)가 있는 행. 폴더 아래에 없으면 null. */
+export function locateRow(scanId: ScanId, folderId: NodeId | null, nodeId: NodeId): Promise<RowLocation | null> {
+  return invoke<RowLocation | null>("locate_row", { scanId, folderId, nodeId });
+}
+
+/**
+ * 항목을 파일 탐색기에서 보여 준다(부모 폴더를 열고 항목을 선택). 경로가 아니라 ID를 보낸다.
+ * 실패: { kind: "staleScan" | "invalidNode" | "notFound" | "changed" | "failed" }
+ */
+export function revealItem(scanId: ScanId, nodeId: NodeId): Promise<void> {
+  return invoke<void>("reveal_item", { scanId, nodeId });
 }
 
 /** invoke가 거부한 값을 ErrorInfo로 맞춘다. */

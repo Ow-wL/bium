@@ -36,3 +36,16 @@ type SkipReasonKey = (typeof SKIP_REASON_KEYS)[keyof typeof SKIP_REASON_KEYS] | 
 export function skipReasonKey(reason: string): SkipReasonKey {
   return (SKIP_REASON_KEYS as Record<string, SkipReasonKey>)[reason] ?? "skipped.reasons.other";
 }
+
+const REVEAL_ERROR_KEYS = {
+  staleScan: "list.errors.staleScan",
+  invalidNode: "list.errors.invalidNode",
+  notFound: "selection.errors.notFound",
+  changed: "selection.errors.changed",
+} as const;
+type RevealErrorKey = (typeof REVEAL_ERROR_KEYS)[keyof typeof REVEAL_ERROR_KEYS] | "selection.errors.failed";
+
+/** 탐색기에서 보기(reveal_item) 실패 종류 → 번역 키. */
+export function revealErrorKey(kind: string): RevealErrorKey {
+  return (REVEAL_ERROR_KEYS as Record<string, RevealErrorKey>)[kind] ?? "selection.errors.failed";
+}

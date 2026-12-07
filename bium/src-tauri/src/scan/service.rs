@@ -3,7 +3,9 @@
 //! Tauri에 의존하지 않는다. 화면으로 보내는 일은 `send` 클로저로 받아서,
 //! 실제 앱에서는 Tauri Channel로, 테스트에서는 Vec에 모으는 식으로 바꿔 끼운다.
 
-use super::view::{self, ChildrenPage, QueryError, SkippedPage};
+use super::reveal::{RevealError, RevealTarget};
+use super::treemap::{self, Treemap};
+use super::view::{self, ChildrenPage, QueryError, RowLocation, SkippedPage};
 use super::{NodeId, ROOT_ID, ScanError, ScanTree, scan, volume};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -219,6 +221,60 @@ impl ScanService {
         self.with_result(scan_id, |tree| {
             Ok(view::skipped_page(tree, scan_id, offset, limit))
         })
+    }
+
+    /// 트리맵에 그릴 항목을 고른다(F-VIZ-1). 작업량은 `max_nodes`에 비례한다(`treemap` 모듈 설명).
+    pub fn treemap(
+        &self,
+        scan_id: ScanId,
+        node_id: Option<NodeId>,
+        max_nodes: u32,
+        min_share: f64,
+        max_depth: u8,
+    ) -> Result<Treemap, QueryError> {
+        self.with_result(scan_id, |tree| {
+            treemap::treemap(
+                tree,
+                scan_id,
+                node_id.unwrap_or(ROOT_ID),
+                max_nodes,
+                min_share,
+                max_depth,
+            )
+        })
+    }
+
+    /// `folder` 목록에서 `node_id`가 속한 행(F-VIZ-5). 트리맵에서 고른 항목을 목록에서 보여 줄 때 쓴다.
+    pub fn locate_row(
+        &self,
+        scan_id: ScanId,
+        folder: Option<NodeId>,
+        node_id: NodeId,
+    ) -> Result<Option<RowLocation>, QueryError> {
+        self.with_result(scan_id, |tree| {
+            view::locate_row(tree, folder.unwrap_or(ROOT_ID), node_id)
+        })
+    }
+
+    /// 탐색기에서 보기 대상의 경로 정보만 꺼낸다. 파일 시스템 확인은 잠금 밖에서 한다.
+    pub fn reveal_target(
+        &self,
+        scan_id: ScanId,
+        node_id: NodeId,
+    ) -> Result<RevealTarget, RevealError> {
+        self.with_result(scan_id, |tree| {
+            RevealTarget::of(tree, node_id).ok_or(QueryError::InvalidNode)
+        })
+        .map_err(|err| match err {
+            QueryError::StaleScan => RevealError::StaleScan,
+            QueryError::InvalidNode | QueryError::NotADirectory => RevealError::InvalidNode,
+        })
+    }
+
+    /// `scan_id`의 결과가 아직 현재 결과인지. 오래 걸리는 작업 끝에 다시 확인할 때 쓴다.
+    pub fn is_current(&self, scan_id: ScanId) -> bool {
+        let inner = self.lock();
+        inner.running.is_none() && inner.last.as_ref().is_some_and(|c| c.scan_id == scan_id)
     }
 
     /// `scan_id`의 결과가 지금 유효할 때만 `f`를 실행한다.
@@ -447,9 +503,21 @@ mod tests {
                 .items
                 .is_empty()
         );
+        let map = service.treemap(scan_id, None, 10, 0.01, 2).unwrap();
+        assert_eq!(map.items.len(), 1);
+        let file = page.items[0].id;
+        let row = service.locate_row(scan_id, None, file).unwrap().unwrap();
+        assert_eq!((row.row, row.child_id), (0, file));
+        assert_eq!(service.locate_row(scan_id, None, ROOT_ID).unwrap(), None);
+        assert!(service.reveal_target(scan_id, file).is_ok());
+        assert!(service.is_current(scan_id));
         assert_eq!(
             service.children_page(scan_id + 1, None, 0, 10).unwrap_err(),
             QueryError::StaleScan
+        );
+        assert_eq!(
+            service.reveal_target(scan_id, 9999).unwrap_err(),
+            RevealError::InvalidNode
         );
 
         // 새 스캔이 예약되면, 이전 결과가 아직 메모리에 있어도 조회를 거절한다.
@@ -462,6 +530,19 @@ mod tests {
             service.skipped_page(scan_id, 0, 10).unwrap_err(),
             QueryError::StaleScan
         );
+        assert_eq!(
+            service.treemap(scan_id, None, 10, 0.01, 2).unwrap_err(),
+            QueryError::StaleScan
+        );
+        assert_eq!(
+            service.locate_row(scan_id, None, 1).unwrap_err(),
+            QueryError::StaleScan
+        );
+        assert_eq!(
+            service.reveal_target(scan_id, 1).unwrap_err(),
+            RevealError::StaleScan
+        );
+        assert!(!service.is_current(scan_id));
         service.release(next.scan_id);
     }
 

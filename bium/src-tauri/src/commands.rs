@@ -4,8 +4,10 @@
 //! 스캔은 전용 스레드를 만들어 넘긴 뒤 바로 돌아온다.
 
 use crate::scan::NodeId;
+use crate::scan::reveal::RevealError;
 use crate::scan::service::{self, ScanEvent, ScanId, ScanService, ScanStatus, StartError};
-use crate::scan::view::{ChildrenPage, QueryError, SkippedPage};
+use crate::scan::treemap::Treemap;
+use crate::scan::view::{ChildrenPage, QueryError, RowLocation, SkippedPage};
 use crate::settings::{SaveError, Settings, SettingsStore};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -70,6 +72,56 @@ pub fn get_skipped(
     service: State<'_, Arc<ScanService>>,
 ) -> Result<SkippedPage, QueryError> {
     service.skipped_page(scan_id, offset, limit)
+}
+
+/// 트리맵에 그릴 항목(F-VIZ-1). `node_id`가 없으면 루트. 몇 단계까지 펼칠지(`max_depth`)는 화면이 정한다.
+/// `async`라 메인 스레드가 아닌 곳에서 실행된다. 잠금 안의 작업량은 `max_nodes`(상한 3000)에 비례한다.
+#[tauri::command]
+pub async fn get_treemap(
+    scan_id: ScanId,
+    node_id: Option<NodeId>,
+    max_nodes: u32,
+    min_share: f64,
+    max_depth: u8,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<Treemap, QueryError> {
+    service.treemap(scan_id, node_id, max_nodes, min_share, max_depth)
+}
+
+/// `folder_id` 목록에서 `node_id`(또는 그 조상)가 있는 행(F-VIZ-5). 폴더 아래에 없으면 `null`.
+#[tauri::command]
+pub fn locate_row(
+    scan_id: ScanId,
+    folder_id: Option<NodeId>,
+    node_id: NodeId,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<Option<RowLocation>, QueryError> {
+    service.locate_row(scan_id, folder_id, node_id)
+}
+
+/// 항목을 파일 탐색기에서 보여 준다(F-VIZ-6). 부모 폴더를 열고 그 항목을 선택한다. 파일을 실행하지는 않는다.
+///
+/// 화면은 ID만 보내고 경로는 여기서 만든다. 웹뷰에는 경로를 받는 opener 권한을 열지 않았다.
+/// 1) 잠금 안에서 경로 정보만 꺼내고 2) 잠금 밖의 작업 스레드에서 파일 시스템을 확인한 뒤
+/// 3) 그사이 새 스캔이 시작됐는지 다시 보고 4) 탐색기를 연다. 탐색기 호출(COM)은 멈출 수 있어 작업 스레드에서 한다.
+#[tauri::command]
+pub async fn reveal_item(
+    scan_id: ScanId,
+    node_id: NodeId,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<(), RevealError> {
+    let target = service.reveal_target(scan_id, node_id)?;
+    let service = Arc::clone(service.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = target.verify()?;
+        if !service.is_current(scan_id) {
+            return Err(RevealError::StaleScan);
+        }
+        // 플러그인은 일부 셸 오류를 알리지 않고 성공으로 돌려준다. 여기서 받은 성공은 "요청을 보냈다"는 뜻이다.
+        tauri_plugin_opener::reveal_item_in_dir(&path).map_err(|_| RevealError::Failed)
+    })
+    .await
+    .map_err(|_| RevealError::Failed)?
 }
 
 /// 화면이 다시 뜰 때(새로고침 등) 실행 중인 스캔과 마지막 결과를 알아낸다.

@@ -15,7 +15,7 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // 파일 탐색기에서 열기(F-VIZ-6)에 쓸 예정이다.
+        // 파일 탐색기에서 위치 보기(F-VIZ-6). Rust 명령(reveal_item)에서만 부르고 웹뷰에는 권한을 열지 않는다.
         .plugin(tauri_plugin_opener::init())
         // 화면이 Windows 표시 언어를 읽는 데 쓴다(F-COM-1).
         .plugin(tauri_plugin_os::init())
@@ -59,6 +59,9 @@ pub fn run() {
             commands::get_scan_status,
             commands::get_children,
             commands::get_skipped,
+            commands::get_treemap,
+            commands::locate_row,
+            commands::reveal_item,
             commands::get_settings,
             commands::set_settings,
         ])

@@ -1,0 +1,240 @@
+import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { formatBytes, formatNumber, formatPercent } from "../../lib/format";
+import { locateRow, revealItem, toErrorInfo, type NodeId, type NodeInfo, type ScanId, type ScanSummary, type Treemap } from "./api";
+import { FolderList, type RowHighlight, type ScrollRequest } from "./FolderList";
+import { kindLabel, TreemapView } from "./Treemap";
+import { SkippedList } from "./SkippedList";
+import { revealErrorKey } from "./messages";
+import { selectionFromItem, selectionFromNode, type Selection } from "./selection";
+import { useTreemap } from "./useTreemap";
+
+/** 루트 노드의 ID(Rust scan/tree.rs의 ROOT_ID). 화면에서는 루트를 null로 다룬다. */
+const ROOT_ID = 0;
+
+/**
+ * 스캔 결과 화면: 요약, 트리맵 카드(위치 표시줄 + 트리맵 + 범례), 목록 카드(선택 정보 줄 + 크기순 목록).
+ * 지금 폴더와 선택을 여기서 들고 트리맵과 목록에 함께 내려 준다(F-VIZ-5).
+ */
+export function ScanResult({ scanId, summary }: { scanId: ScanId; summary: ScanSummary }) {
+  const [folderId, setFolderId] = useState<NodeId | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const treemap = useTreemap(scanId, folderId);
+  const location = useRowLocation(scanId, folderId, selection);
+
+  function openFolder(id: NodeId) {
+    setFolderId(id === ROOT_ID ? null : id);
+    setSelection(null);
+  }
+
+  /** 위치 표시줄로 상위 폴더에 갈 때는 방금 있던 폴더를 선택해 두어, 목록에서 어디서 왔는지 보이게 한다. */
+  function goUp(id: NodeId, current: Treemap) {
+    setFolderId(id === ROOT_ID ? null : id);
+    setSelection(selectionFromNode(current.folder, "nav"));
+  }
+
+  return (
+    <>
+      <SummaryView scanId={scanId} summary={summary} />
+      <TreemapView
+        header={<FolderNav data={treemap.data} onGoUp={goUp} />}
+        state={treemap}
+        selectedId={selection?.id ?? null}
+        onOpenFolder={openFolder}
+        onSelect={(item) => setSelection(selectionFromItem(item, "map"))}
+      />
+      {/* 폴더를 바꾸면 key가 바뀌어 목록이 새로 만들어지고 스크롤도 맨 위로 간다. */}
+      <FolderList
+        key={folderId ?? "root"}
+        scanId={scanId}
+        folderId={folderId}
+        highlight={location.highlight}
+        scrollRequest={location.scrollRequest}
+        toolbar={<SelectionBar scanId={scanId} selection={selection} data={treemap.data} />}
+        onOpenFolder={openFolder}
+        onSelect={(item: NodeInfo) => setSelection(selectionFromNode(item, "list"))}
+      />
+    </>
+  );
+}
+
+/**
+ * 선택한 항목이 지금 폴더의 목록에서 몇 번째 행인지 Rust에 묻는다.
+ * 깊은 곳의 항목이면 그 항목을 품은 바로 아래 폴더의 행을 "조상"으로 강조한다.
+ * 목록에서 직접 고른 것은 이미 보이므로 스크롤하지 않는다.
+ */
+function useRowLocation(scanId: ScanId, folderId: NodeId | null, selection: Selection | null) {
+  const [result, setResult] = useState<{ highlight: RowHighlight | null; scrollRequest: ScrollRequest | null }>({
+    highlight: null,
+    scrollRequest: null,
+  });
+  const nonceRef = useRef(0);
+
+  useEffect(() => {
+    if (!selection) {
+      setResult({ highlight: null, scrollRequest: null });
+      return;
+    }
+    let active = true; // 폴더나 선택이 바뀐 뒤 늦게 온 응답은 버린다.
+    locateRow(scanId, folderId, selection.id)
+      .then((location) => {
+        if (!active) return;
+        if (!location) {
+          setResult({ highlight: null, scrollRequest: null });
+          return;
+        }
+        const highlight = { row: location.row, exact: location.childId === selection.id };
+        nonceRef.current += 1;
+        const scrollRequest = selection.origin === "list" ? null : { row: location.row, nonce: nonceRef.current };
+        setResult({ highlight, scrollRequest });
+      })
+      .catch(() => active && setResult({ highlight: null, scrollRequest: null }));
+    return () => {
+      active = false;
+    };
+  }, [scanId, folderId, selection]);
+
+  return result;
+}
+
+/** 요약 한 줄: 총 용량, 파일 수, 부분 결과 안내, 읽지 못한 항목. */
+function SummaryView({ scanId, summary }: { scanId: ScanId; summary: ScanSummary }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? "en";
+
+  return (
+    <div className="scan-summary">
+      <dl className="stats">
+        <div className="stat">
+          <dt>{t("scan.totalSize")}</dt>
+          <dd>{formatBytes(summary.totalSize, locale)}</dd>
+        </div>
+        <div className="stat">
+          <dt>{t("scan.fileCount")}</dt>
+          <dd>{formatNumber(summary.fileCount, locale)}</dd>
+        </div>
+      </dl>
+      {summary.cancelled ? (
+        <p className="notice">{t("scan.partialCancelled")}</p>
+      ) : summary.partial ? (
+        <p className="notice">{t("scan.partialSkipped", { n: formatNumber(summary.skippedCount, locale) })}</p>
+      ) : null}
+      {summary.skippedCount > 0 && <SkippedList scanId={scanId} count={summary.skippedCount} />}
+      <p className="note">{t("scan.logicalSizeNote")}</p>
+    </div>
+  );
+}
+
+/** 위치 표시줄. 트리맵과 목록이 함께 쓰므로 하나만 둔다(트리맵 카드 맨 위). */
+function FolderNav({ data, onGoUp }: { data: Treemap | null; onGoUp: (id: NodeId, current: Treemap) => void }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? "en";
+
+  return (
+    <nav className="breadcrumb" aria-label={t("list.location")}>
+      {data?.breadcrumb.map((crumb, index) => {
+        const isCurrent = index === data.breadcrumb.length - 1;
+        return (
+          <span key={crumb.id}>
+            {index > 0 && (
+              <span className="separator" aria-hidden="true">
+                {" › "}
+              </span>
+            )}
+            {isCurrent ? (
+              <strong aria-current="location">{crumb.name}</strong>
+            ) : (
+              <button type="button" className="link-button" onClick={() => onGoUp(crumb.id, data)}>
+                {crumb.name}
+              </button>
+            )}
+          </span>
+        );
+      })}
+      {data && (
+        <span className="breadcrumb-meta">
+          {/* 지금 폴더를 끝까지 읽지 못했으면 배지로 알린다. 설명 문장은 배지에 마우스를 올리면 보인다. */}
+          {data.folder.incomplete && (
+            <span className="badge badge-warning" title={t("list.incompleteNotice")}>
+              {t("list.badgeIncomplete")}
+            </span>
+          )}
+          <span>
+            {formatBytes(data.folder.size, locale)} · {t("scan.fileCount")} {formatNumber(data.folder.fileCount, locale)}
+          </span>
+        </span>
+      )}
+    </nav>
+  );
+}
+
+type RevealState = { status: "idle" } | { status: "pending" } | { status: "failed"; kind: string };
+
+/**
+ * 선택 정보 줄: 선택한 항목(없으면 지금 폴더)의 이름, 종류, 크기, 비율과 "탐색기에서 위치 보기".
+ * 트리맵을 쓰지 않아도(키보드, 화면 읽기 프로그램) 같은 정보를 얻을 수 있다.
+ */
+function SelectionBar({ scanId, selection, data }: { scanId: ScanId; selection: Selection | null; data: Treemap | null }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? "en";
+  const [reveal, setReveal] = useState<RevealState>({ status: "idle" });
+  const requestRef = useRef(0);
+
+  const target = selection ?? (data ? selectionFromNode(data.folder, "nav") : null);
+  const targetId = target?.id ?? null;
+
+  // 대상이 바뀌면 이전 요청의 결과(실패 문구)를 지운다.
+  useEffect(() => {
+    requestRef.current += 1;
+    setReveal({ status: "idle" });
+  }, [targetId, scanId]);
+
+  if (!target) return <div className="selection-bar" />;
+
+  async function handleReveal(id: NodeId) {
+    const request = ++requestRef.current;
+    setReveal({ status: "pending" });
+    try {
+      await revealItem(scanId, id);
+      if (request === requestRef.current) setReveal({ status: "idle" });
+    } catch (reason) {
+      if (request === requestRef.current) setReveal({ status: "failed", kind: toErrorInfo(reason).kind });
+    }
+  }
+
+  const share = (denominator: number | undefined) =>
+    denominator && denominator > 0 ? formatPercent(target.size / denominator, locale) : "—";
+
+  return (
+    <div className="selection-bar" role="region" aria-label={t("selection.label")}>
+      <div className="selection-info">
+        <span className="muted">{selection ? t("selection.label") : t("selection.current")}</span>
+        {target.category && <span className={`swatch cat-${target.category}`} aria-hidden="true" />}
+        <strong className="selection-name" title={target.name}>
+          {target.name}
+        </strong>
+        <span className="muted">
+          {kindLabel(target, t)} · {formatBytes(target.size, locale)}
+          {selection && data && ` · ${t("viz.ofFolder", { percent: share(data.folder.size) })}`}
+          {data && ` · ${t("viz.ofTotal", { percent: share(data.totalSize) })}`}
+        </span>
+        {/* 지금 폴더의 배지는 위치 표시줄에 있으니, 여기서는 고른 항목에만 붙인다. */}
+        {selection?.incomplete && (
+          <span className="badge badge-warning" title={t("list.incompleteNotice")}>
+            {t("list.badgeIncomplete")}
+          </span>
+        )}
+      </div>
+      <div className="selection-actions">
+        {reveal.status === "failed" && (
+          <span role="alert" className="selection-error">
+            {t(revealErrorKey(reveal.kind))}
+          </span>
+        )}
+        <button type="button" className="btn" disabled={reveal.status === "pending"} onClick={() => handleReveal(target.id)}>
+          {reveal.status === "pending" ? t("selection.revealing") : t("selection.reveal")}
+        </button>
+      </div>
+    </div>
+  );
+}

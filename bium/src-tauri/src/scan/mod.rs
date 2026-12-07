@@ -6,8 +6,11 @@
 
 #[cfg(feature = "bench")]
 pub mod bench;
+pub mod category;
+pub mod reveal;
 pub mod service;
 mod tree;
+pub mod treemap;
 pub mod view;
 pub mod volume;
 mod worker;
