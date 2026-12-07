@@ -479,8 +479,8 @@ progress::-webkit-progress-value {
 
 .folder-list {
   flex: 1 1 0;
-  /* 선택 정보 줄 + 머리 줄 + 행 3줄 이상 */
-  min-height: 216px;
+  /* 선택 정보 줄 + 머리 줄 + 행 6줄 이상. 창이 더 작으면 목록을 누르지 않고 페이지가 스크롤된다(.result-panel) */
+  min-height: 336px;
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -720,8 +720,8 @@ progress::-webkit-progress-value {
 /* ---------- 트리맵(v0.2) ---------- */
 
 .treemap-card {
-  flex: 1.6 1 0;
-  min-height: 220px;
+  flex: 1 1 0;
+  min-height: 260px;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -1056,10 +1056,11 @@ progress::-webkit-progress-value {
   border-bottom-color: var(--color-accent);
 }
 
-/* 탭 내용: 예전처럼 세로로 쌓고 남은 높이를 채운다. display를 정하면 hidden 속성이 무시되므로 따로 숨긴다 */
+/* 탭 내용: 예전처럼 세로로 쌓고 남은 높이를 채운다. display를 정하면 hidden 속성이 무시되므로 따로 숨긴다.
+   min-height는 auto(내용의 최소 높이)로 두어, 창이 작으면 트리맵·목록을 최소 높이 아래로 누르지 않고 페이지가 스크롤되게 한다 */
 .result-panel {
   flex: 1 1 0;
-  min-height: 0;
+  min-height: auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
