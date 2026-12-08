@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "bium"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "serde",
