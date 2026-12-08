@@ -1367,3 +1367,135 @@ progress::-webkit-progress-value {
   font-size: var(--text-xs);
   color: var(--color-text-subtle);
 }
+
+/* ---------- 중복 파일 (v0.4) ---------- */
+
+.dup-view {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.dup-control .rec-explain {
+  margin: 0 0 var(--space-3);
+}
+
+.dup-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.dup-progress {
+  margin-top: var(--space-3);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.dup-progress p {
+  margin: 0 0 var(--space-2);
+}
+
+.dup-progress progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--color-accent);
+}
+
+.dup-message {
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-sm);
+}
+
+.dup-summary {
+  margin-top: var(--space-3);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.dup-summary p {
+  margin: 0 0 var(--space-1);
+}
+
+.dup-summary-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.dup-notes {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-5);
+}
+
+.dup-notes:empty {
+  display: none;
+}
+
+/* 그룹 목록 카드: 높이를 정해 행만 스크롤한다 */
+.dup-groups {
+  flex: none;
+  height: clamp(280px, calc(50vh - 60px), 440px);
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-3) 0 0;
+  overflow: hidden;
+}
+
+.dup-groups > .rec-section-head {
+  padding: 0 var(--space-5);
+}
+
+.dup-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px 70px 110px;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--space-5);
+  box-sizing: border-box;
+}
+
+.dup-row.rec-row-head > span:not(:first-child) {
+  text-align: right;
+}
+
+.dup-group-rows .dup-row {
+  min-height: 40px;
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--text-sm);
+  cursor: default;
+}
+
+.dup-group-rows .dup-row:hover {
+  background-color: var(--color-surface-hover);
+}
+
+.dup-group-rows .dup-row.is-selected {
+  background-color: var(--color-accent-soft);
+}
+
+.dup-group-rows .dup-row:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+.dup-groups .dup-message {
+  margin: var(--space-2) var(--space-5);
+}
+
+.dup-more {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: var(--space-2) var(--space-5);
+  border-top: 1px solid var(--color-border);
+}
+
+.dup-files-title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+}

@@ -3,10 +3,14 @@
 //! Tauri에 의존하지 않는다. 화면으로 보내는 일은 `send` 클로저로 받아서,
 //! 실제 앱에서는 Tauri Channel로, 테스트에서는 Vec에 모으는 식으로 바꿔 끼운다.
 
+use super::duplicates::{
+    self, CandidateCounts, Candidates, DupFilePage, DupGroupPage, DupSummary, FoundGroup, MinSize,
+    Progress, Stage,
+};
 use super::locations::{LocationReport, Measured};
 use super::recommend::{self, AgePeriod, RecList};
 use super::reveal::{RevealError, RevealTarget};
-use super::system_paths::SystemDirs;
+use super::system_paths::{self, SystemDirs};
 use super::treemap::{self, Treemap};
 use super::view::{self, ChildrenPage, QueryError, RowLocation, SkippedPage};
 use super::{NodeId, ROOT_ID, ScanError, ScanTree, scan, volume};
@@ -120,6 +124,44 @@ pub enum MeasureError {
     Failed,
 }
 
+/// 중복 찾기(v0.4)를 시작하지 못했거나 조회할 수 없는 이유. JSON 모양: `{ "kind": "staleScan" }`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DupError {
+    /// 본 스캔, 위치 측정, 다른 중복 찾기 중 하나가 디스크를 읽고 있다.
+    AlreadyRunning,
+    /// 요청한 화면의 스캔 결과(또는 중복 찾기 결과)가 이제 현재 결과가 아니다.
+    StaleScan,
+    /// 네트워크 위치를 스캔한 결과다. 중복 찾기는 이 PC의 디스크만 읽는다.
+    RemotePath,
+    SpawnFailed,
+    /// 그룹 번호가 범위를 벗어났다.
+    InvalidGroup,
+}
+
+/// 중복 찾기 이벤트. JSON 모양: `{ "event": "progress", "data": { "dupId": 1, ... } }`
+#[derive(Debug, Clone, Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "event",
+    content = "data"
+)]
+pub enum DupEvent {
+    Progress {
+        dup_id: u64,
+        stage: Stage,
+        files_done: u64,
+        files_total: u64,
+        bytes_done: u64,
+        bytes_total: u64,
+    },
+    /// 결과를 저장한 뒤에 보낸다. 화면은 받자마자 그룹을 조회해도 된다.
+    Finished { dup_id: u64, summary: DupSummary },
+    /// 사용자가 취소했거나 새 스캔이 시작되어 멈췄다. 중간 결과는 버렸다.
+    Cancelled { dup_id: u64 },
+}
+
 /// 화면이 새로고침된 뒤 현재 상태를 다시 알아낼 때 쓴다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -141,6 +183,28 @@ struct Running {
     cancel: Arc<AtomicBool>,
 }
 
+/// 진행 중인 중복 찾기.
+struct DupRunning {
+    dup_id: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+/// 마지막 중복 찾기 결과. 스캔 번호와 작업 번호가 모두 맞을 때만 조회된다.
+struct DupDone {
+    dup_id: u64,
+    scan_id: ScanId,
+    groups: Vec<FoundGroup>,
+}
+
+/// 중복 찾기 시작이 허락됐을 때 받는 것. 후보는 잠금 안에서 복사해 두었다(트리를 붙잡지 않는다).
+pub struct DupReservation {
+    pub dup_id: u64,
+    pub scan_id: ScanId,
+    pub min_size: MinSize,
+    pub cancel: Arc<AtomicBool>,
+    pub candidates: Candidates,
+}
+
 struct Completed {
     scan_id: ScanId,
     tree: ScanTree,
@@ -157,6 +221,10 @@ struct Inner {
     measuring: Option<Running>,
     /// 마지막 측정의 번호와 임시 파일 목록의 실제 경로(탐색기에서 보기용).
     temp_paths: Option<(u64, Vec<PathBuf>)>,
+    /// 중복 찾기(v0.4). 위치 측정처럼 번호를 따로 쓴다.
+    next_dup_id: u64,
+    dup_running: Option<DupRunning>,
+    dup_last: Option<DupDone>,
 }
 
 /// Tauri의 managed state로 등록되는 스캔 관리자.
@@ -187,6 +255,12 @@ impl ScanService {
         if let Some(measuring) = inner.measuring.take() {
             measuring.cancel.store(true, Ordering::Relaxed);
         }
+        // 중복 찾기도 멈추고 결과를 버린다. 결과는 이전 스캔의 항목 ID를 쓰기 때문이다.
+        // 작업은 후보를 복사해 갔으므로 이전 트리를 붙잡고 있지 않다(새 트리와 메모리가 겹치지 않음).
+        if let Some(dup) = inner.dup_running.take() {
+            dup.cancel.store(true, Ordering::Relaxed);
+        }
+        inner.dup_last = None;
         inner.next_scan_id += 1;
         let scan_id = inner.next_scan_id;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -333,7 +407,8 @@ impl ScanService {
     /// 본 스캔 중이거나 이미 측정 중이어도 거절한다.
     pub fn reserve_measure(&self, scan_id: ScanId) -> Result<Reservation, MeasureError> {
         let mut inner = self.lock();
-        if inner.running.is_some() || inner.measuring.is_some() {
+        // 디스크를 읽는 작업은 한 번에 하나: 본 스캔, 위치 측정, 중복 찾기.
+        if inner.running.is_some() || inner.measuring.is_some() || inner.dup_running.is_some() {
             return Err(MeasureError::AlreadyRunning);
         }
         if !inner.last.as_ref().is_some_and(|c| c.scan_id == scan_id) {
@@ -393,6 +468,157 @@ impl ScanService {
         match &inner.temp_paths {
             Some((id, paths)) if *id == measure_id => paths.get(index as usize).cloned(),
             _ => None,
+        }
+    }
+
+    /// 중복 찾기 하나를 예약하고 후보를 고른다(F-DUP-1 ~ 3). `scan_id`는 요청한 결과 화면의 스캔 번호다.
+    /// 확인·후보 고르기·등록을 잠금 한 번 안에서 한다. 후보 고르기는 디스크를 읽지 않는다.
+    pub fn reserve_duplicates(
+        &self,
+        scan_id: ScanId,
+        min_size: MinSize,
+    ) -> Result<DupReservation, DupError> {
+        // 시스템 폴더 위치는 COM을 쓰므로 잠금 밖에서 먼저 읽어 둔다.
+        let dirs = self.system_dirs();
+        let mut inner = self.lock();
+        if inner.running.is_some() || inner.measuring.is_some() || inner.dup_running.is_some() {
+            return Err(DupError::AlreadyRunning);
+        }
+        let tree = match &inner.last {
+            Some(completed) if completed.scan_id == scan_id => &completed.tree,
+            _ => return Err(DupError::StaleScan),
+        };
+        if system_paths::is_remote(&tree.root_path) {
+            return Err(DupError::RemotePath);
+        }
+        let candidates = duplicates::candidates(tree, min_size, dirs);
+        inner.next_dup_id += 1;
+        let dup_id = inner.next_dup_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        inner.dup_running = Some(DupRunning {
+            dup_id,
+            cancel: Arc::clone(&cancel),
+        });
+        // 새로 찾기 시작하면 이전 결과는 버린다.
+        inner.dup_last = None;
+        Ok(DupReservation {
+            dup_id,
+            scan_id,
+            min_size,
+            cancel,
+            candidates,
+        })
+    }
+
+    /// 진행 중인 중복 찾기의 번호가 맞을 때만 취소 신호를 켠다.
+    pub fn cancel_duplicates(&self, dup_id: u64) -> bool {
+        let inner = self.lock();
+        match &inner.dup_running {
+            Some(dup) if dup.dup_id == dup_id => {
+                dup.cancel.store(true, Ordering::Relaxed);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 중복 찾기가 끝나면 상태에 반영하고 마지막 이벤트를 돌려준다.
+    /// 그사이 취소됐거나 새 스캔이 시작됐으면 결과를 버리고 `Cancelled`.
+    /// 결과를 먼저 저장하고 나서 이벤트를 보내므로, 화면이 "끝남"을 받고 바로 조회해도 결과가 있다.
+    fn finish_duplicates(
+        &self,
+        dup_id: u64,
+        scan_id: ScanId,
+        min_size: MinSize,
+        counts: &CandidateCounts,
+        outcome: Option<duplicates::Outcome>,
+    ) -> Option<DupEvent> {
+        let mut inner = self.lock();
+        let mine = inner
+            .dup_running
+            .as_ref()
+            .is_some_and(|d| d.dup_id == dup_id);
+        if !mine {
+            // 이미 새 스캔이 이 작업을 치웠다. 화면은 새 스캔 쪽을 보고 있다.
+            return None;
+        }
+        let cancelled = inner
+            .dup_running
+            .as_ref()
+            .is_some_and(|d| d.cancel.load(Ordering::Relaxed));
+        inner.dup_running = None;
+        let scan_current =
+            inner.running.is_none() && inner.last.as_ref().is_some_and(|c| c.scan_id == scan_id);
+        match outcome {
+            Some(outcome) if !cancelled && scan_current => {
+                let summary = DupSummary::of(dup_id, scan_id, min_size, counts, &outcome);
+                inner.dup_last = Some(DupDone {
+                    dup_id,
+                    scan_id,
+                    groups: outcome.groups,
+                });
+                Some(DupEvent::Finished { dup_id, summary })
+            }
+            _ => Some(DupEvent::Cancelled { dup_id }),
+        }
+    }
+
+    /// 작업 스레드가 `finish_duplicates`에 닿지 못하고 끝났을 때(패닉, 스레드 생성 실패) 예약을 푼다.
+    pub fn abandon_duplicates(&self, dup_id: u64) {
+        let mut inner = self.lock();
+        if inner
+            .dup_running
+            .as_ref()
+            .is_some_and(|d| d.dup_id == dup_id)
+        {
+            inner.dup_running = None;
+        }
+    }
+
+    /// 중복 그룹 목록(낭비 용량 순)을 페이지로.
+    pub fn duplicate_groups(
+        &self,
+        dup_id: u64,
+        offset: u32,
+        limit: u32,
+    ) -> Result<DupGroupPage, DupError> {
+        self.with_duplicates(dup_id, |groups| {
+            Ok(duplicates::group_page(dup_id, groups, offset, limit))
+        })
+    }
+
+    /// 한 그룹의 파일 목록을 페이지로.
+    pub fn duplicate_files(
+        &self,
+        dup_id: u64,
+        group: u32,
+        offset: u32,
+        limit: u32,
+    ) -> Result<DupFilePage, DupError> {
+        let dirs = self.system_dirs();
+        self.with_duplicates(dup_id, |groups| {
+            let found = groups.get(group as usize).ok_or(DupError::InvalidGroup)?;
+            Ok(duplicates::file_page(
+                dup_id, group, found, offset, limit, dirs,
+            ))
+        })
+    }
+
+    /// 중복 찾기 결과가 지금 유효할 때만(작업 번호와 그 스캔이 모두 현재) `f`를 실행한다.
+    fn with_duplicates<T>(
+        &self,
+        dup_id: u64,
+        f: impl FnOnce(&[FoundGroup]) -> Result<T, DupError>,
+    ) -> Result<T, DupError> {
+        let inner = self.lock();
+        if inner.running.is_some() {
+            return Err(DupError::StaleScan);
+        }
+        match (&inner.dup_last, &inner.last) {
+            (Some(done), Some(last)) if done.dup_id == dup_id && done.scan_id == last.scan_id => {
+                f(&done.groups)
+            }
+            _ => Err(DupError::StaleScan),
         }
     }
 
@@ -496,6 +722,57 @@ pub fn run_worker(
     }
 }
 
+/// 중복 찾기 작업 스레드의 본체. 진행·완료를 `send`로 보낸다.
+pub fn run_duplicates_worker(
+    service: &ScanService,
+    reservation: DupReservation,
+    send: impl Fn(DupEvent),
+) {
+    let DupReservation {
+        dup_id,
+        scan_id,
+        min_size,
+        cancel,
+        candidates,
+    } = reservation;
+    // 예상치 못한 패닉이 나도 "중복 찾는 중" 상태가 영원히 남지 않게 한다.
+    let mut guard = AbandonDupOnDrop {
+        service,
+        dup_id,
+        armed: true,
+    };
+    let counts = CandidateCounts::from(&candidates);
+    let outcome = duplicates::find(candidates, &cancel, |p: &Progress| {
+        send(DupEvent::Progress {
+            dup_id,
+            stage: p.stage,
+            files_done: p.files_done,
+            files_total: p.files_total,
+            bytes_done: p.bytes_done,
+            bytes_total: p.bytes_total,
+        });
+    });
+    let final_event = service.finish_duplicates(dup_id, scan_id, min_size, &counts, outcome);
+    guard.armed = false;
+    if let Some(event) = final_event {
+        send(event);
+    }
+}
+
+struct AbandonDupOnDrop<'a> {
+    service: &'a ScanService,
+    dup_id: u64,
+    armed: bool,
+}
+
+impl Drop for AbandonDupOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.service.abandon_duplicates(self.dup_id);
+        }
+    }
+}
+
 struct ReleaseOnDrop<'a> {
     service: &'a ScanService,
     scan_id: ScanId,
@@ -596,6 +873,98 @@ mod tests {
         assert!(service.reserve_measure(scan_id).is_err());
         service.abandon_measure(m3.scan_id);
         assert!(service.reserve_measure(scan_id).is_ok());
+    }
+
+    #[test]
+    fn duplicates_are_bound_to_the_scan_and_yield_to_a_new_scan() {
+        let tmp = TempDir::new().unwrap();
+        let data = vec![5u8; 120 * 1024];
+        fs::write(tmp.path().join("a.bin"), &data).unwrap();
+        fs::write(tmp.path().join("b.bin"), &data).unwrap();
+        let service = ScanService::default();
+        run_and_collect(&service, tmp.path());
+        let scan_id = service.status().last_scan_id.unwrap();
+
+        assert_eq!(
+            service
+                .reserve_duplicates(scan_id + 1, MinSize::Kb100)
+                .err(),
+            Some(DupError::StaleScan)
+        );
+        let dup = service.reserve_duplicates(scan_id, MinSize::Kb100).unwrap();
+        assert_eq!(dup.candidates.files, 2);
+        // 디스크를 읽는 작업은 한 번에 하나.
+        assert_eq!(
+            service.reserve_duplicates(scan_id, MinSize::Kb100).err(),
+            Some(DupError::AlreadyRunning)
+        );
+        assert_eq!(
+            service.reserve_measure(scan_id).unwrap_err(),
+            MeasureError::AlreadyRunning
+        );
+        // 중복 찾기 중에도 용량 지도 조회는 된다.
+        assert!(service.children_page(scan_id, None, 0, 10).is_ok());
+
+        let dup_id = dup.dup_id;
+        let events = Mutex::new(Vec::new());
+        run_duplicates_worker(&service, dup, |e| events.lock().unwrap().push(e));
+        let events = events.into_inner().unwrap();
+        let Some(DupEvent::Finished { summary, .. }) = events.last() else {
+            panic!("마지막은 Finished: {events:?}");
+        };
+        assert_eq!((summary.group_count, summary.wasted), (1, 120 * 1024));
+        let page = service.duplicate_groups(dup_id, 0, 10).unwrap();
+        assert_eq!(page.total, 1);
+        let files = service.duplicate_files(dup_id, 0, 0, 10).unwrap();
+        assert_eq!(files.total, 2);
+        assert_eq!(
+            service.duplicate_files(dup_id, 1, 0, 10).unwrap_err(),
+            DupError::InvalidGroup
+        );
+        assert_eq!(
+            service.duplicate_groups(dup_id + 1, 0, 10).unwrap_err(),
+            DupError::StaleScan
+        );
+
+        // 진행 중에 새 스캔이 예약되면: 취소 신호가 켜지고, 늦게 끝난 작업은 아무것도 남기지 않는다.
+        let dup2 = service.reserve_duplicates(scan_id, MinSize::Kb100).unwrap();
+        // 새로 찾기 시작하면 이전 결과는 버린다.
+        assert!(service.duplicate_groups(dup_id, 0, 10).is_err());
+        let cancel = Arc::clone(&dup2.cancel);
+        let scan = service.reserve().unwrap();
+        assert!(cancel.load(Ordering::Relaxed));
+        let events = Mutex::new(Vec::new());
+        run_duplicates_worker(&service, dup2, |e| events.lock().unwrap().push(e));
+        assert!(
+            events
+                .into_inner()
+                .unwrap()
+                .iter()
+                .all(|e| !matches!(e, DupEvent::Finished { .. }))
+        );
+        service.release(scan.scan_id);
+
+        // 사용자가 취소: Cancelled, 결과 없음, 다시 시작할 수 있다.
+        let scan_id = {
+            run_and_collect(&service, tmp.path());
+            service.status().last_scan_id.unwrap()
+        };
+        let dup3 = service.reserve_duplicates(scan_id, MinSize::Kb100).unwrap();
+        let id3 = dup3.dup_id;
+        assert!(!service.cancel_duplicates(id3 + 1));
+        assert!(service.cancel_duplicates(id3));
+        let events = Mutex::new(Vec::new());
+        run_duplicates_worker(&service, dup3, |e| events.lock().unwrap().push(e));
+        assert!(matches!(
+            events.into_inner().unwrap().last(),
+            Some(DupEvent::Cancelled { .. })
+        ));
+        assert!(service.duplicate_groups(id3, 0, 10).is_err());
+
+        // 작업이 끝을 알리지 못하고 사라져도 예약을 풀면 다시 시작할 수 있다.
+        let dup4 = service.reserve_duplicates(scan_id, MinSize::Kb100).unwrap();
+        service.abandon_duplicates(dup4.dup_id);
+        assert!(service.reserve_duplicates(scan_id, MinSize::Kb100).is_ok());
     }
 
     #[test]

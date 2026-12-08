@@ -289,6 +289,123 @@ export function openLocation(kind: LocationKind): Promise<void> {
   return invoke<void>("open_location", { kind });
 }
 
+// ---------- 중복 파일(v0.4, F-DUP-1 ~ 5). Rust scan/duplicates.rs, scan/service.rs와 모양을 맞춘다. ----------
+
+/** 이보다 작은 파일은 비교하지 않는다. Rust MinSize와 같은 값(1 KB = 1024바이트). */
+export const MIN_SIZES = ["kb100", "mb1", "mb10", "mb100"] as const;
+export type MinSize = (typeof MIN_SIZES)[number];
+export const MIN_SIZE_BYTES: Record<MinSize, number> = {
+  kb100: 100 * 1024,
+  mb1: 1024 * 1024,
+  mb10: 10 * 1024 * 1024,
+  mb100: 100 * 1024 * 1024,
+};
+
+export type DupStage = "head" | "full";
+
+export interface DupSkipCounts {
+  changed: number;
+  pathChanged: number;
+  special: number;
+  accessDenied: number;
+  inUse: number;
+  readFailed: number;
+}
+
+export interface DupSummary {
+  dupId: number;
+  scanId: ScanId;
+  minSize: number;
+  groupCount: number;
+  /** 그룹에 든 서로 다른 파일 수. */
+  fileCount: number;
+  /** 낭비 용량 합(논리 크기). */
+  wasted: number;
+  candidateFiles: number;
+  bytesRead: number;
+  skipped: DupSkipCounts;
+  /** Windows·Program Files 안끼리만이라 찾지 않은 크기 묶음 수. */
+  protectedGroups: number;
+  /** 재분석 지점(클라우드·압축 등)이라 읽지 않은 파일 수. */
+  specialFiles: number;
+  partial: boolean;
+  finishedAt: number;
+}
+
+export type DupEvent =
+  | {
+      event: "progress";
+      data: {
+        dupId: number;
+        stage: DupStage;
+        filesDone: number;
+        filesTotal: number;
+        bytesDone: number;
+        bytesTotal: number;
+      };
+    }
+  | { event: "finished"; data: { dupId: number; summary: DupSummary } }
+  | { event: "cancelled"; data: { dupId: number } };
+
+export interface DupGroupRow {
+  index: number;
+  size: number;
+  fileCount: number;
+  wasted: number;
+  name: string;
+  category: FileCategory;
+}
+
+export interface DupGroupPage {
+  dupId: number;
+  total: number;
+  items: DupGroupRow[];
+}
+
+export interface DupFileRow {
+  /** 스캔 결과의 항목 ID. 탐색기에서 보기는 revealItem(scanId, id). */
+  id: NodeId;
+  name: string;
+  folder: string;
+  modified: number | null;
+  caution: Caution | null;
+  /** 다른 곳에 하드 링크가 더 있는 파일. 지워도 공간이 늘지 않을 수 있다. */
+  hardLink: boolean;
+  /** 같은 파일을 가리키는 이 스캔 안의 다른 경로 수. */
+  otherPaths: number;
+}
+
+export interface DupFilePage {
+  dupId: number;
+  group: number;
+  total: number;
+  items: DupFileRow[];
+}
+
+/**
+ * 중복 찾기를 시작한다. 이벤트는 이 호출만을 위한 새 채널로 온다(지난 호출의 이벤트와 섞이지 않는다).
+ * 실패: { kind: "alreadyRunning" | "staleScan" | "remotePath" | "spawnFailed" }
+ */
+export function startDuplicates(scanId: ScanId, minSize: MinSize, onEvent: (event: DupEvent) => void): Promise<number> {
+  const channel = new Channel<DupEvent>();
+  channel.onmessage = onEvent;
+  return invoke<number>("start_duplicates", { scanId, minSize, onEvent: channel });
+}
+
+export function cancelDuplicates(dupId: number): Promise<boolean> {
+  return invoke<boolean>("cancel_duplicates", { dupId });
+}
+
+/** 중복 그룹(낭비 용량 순). Rust가 한 번에 최대 500개까지 준다. 실패: { kind: "staleScan" } */
+export function getDuplicateGroups(dupId: number, offset: number, limit: number): Promise<DupGroupPage> {
+  return invoke<DupGroupPage>("get_duplicate_groups", { dupId, offset, limit });
+}
+
+/** 한 그룹의 파일. 실패: { kind: "staleScan" | "invalidGroup" } */
+export function getDuplicateFiles(dupId: number, group: number, offset: number, limit: number): Promise<DupFilePage> {
+  return invoke<DupFilePage>("get_duplicate_files", { dupId, group, offset, limit });
+}
+
 /** invoke가 거부한 값을 ErrorInfo로 맞춘다. */
 export function toErrorInfo(reason: unknown): ErrorInfo {
   if (typeof reason === "object" && reason !== null && "kind" in reason) {

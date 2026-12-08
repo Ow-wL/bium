@@ -6,6 +6,7 @@ import { FolderList, type RowHighlight, type ScrollRequest } from "./FolderList"
 import { kindLabel, TreemapView } from "./Treemap";
 import { SkippedList } from "./SkippedList";
 import { RecommendView } from "./Recommendations";
+import { DupView } from "./Duplicates";
 import { revealErrorKey } from "./messages";
 import { selectionFromItem, selectionFromNode, type Selection } from "./selection";
 import { useTreemap } from "./useTreemap";
@@ -14,16 +15,18 @@ import { useTreemap } from "./useTreemap";
 const ROOT_ID = 0;
 
 /**
- * 스캔 결과 화면: 요약 아래에 두 탭.
+ * 스캔 결과 화면: 요약 아래에 세 탭.
  * - 용량 지도: 트리맵 카드(위치 표시줄 + 트리맵 + 범례), 목록 카드(선택 정보 줄 + 크기순 목록).
  *   지금 폴더와 선택을 여기서 들고 트리맵과 목록에 함께 내려 준다(F-VIZ-5).
- * - 정리 추천(v0.3): 처음 열 때 만들고, 그 뒤에는 숨겼다 보였다만 해서 측정 결과와 고른 목록을 유지한다.
+ * - 정리 추천(v0.3), 중복 파일(v0.4): 처음 열 때 만들고, 그 뒤에는 숨겼다 보였다만 해서
+ *   측정·찾기 결과와 고른 목록을 유지한다. 중복 찾기는 탭을 연다고 시작하지 않고 버튼으로 시작한다.
  */
 export function ScanResult({ scanId, summary }: { scanId: ScanId; summary: ScanSummary }) {
   const [folderId, setFolderId] = useState<NodeId | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [tab, setTab] = useState<Tab>("map");
   const [recOpened, setRecOpened] = useState(false);
+  const [dupOpened, setDupOpened] = useState(false);
   const treemap = useTreemap(scanId, folderId);
   const location = useRowLocation(scanId, folderId, selection);
 
@@ -41,6 +44,7 @@ export function ScanResult({ scanId, summary }: { scanId: ScanId; summary: ScanS
   function showTab(next: Tab) {
     setTab(next);
     if (next === "recommend") setRecOpened(true);
+    if (next === "duplicates") setDupOpened(true);
   }
 
   return (
@@ -78,17 +82,28 @@ export function ScanResult({ scanId, summary }: { scanId: ScanId; summary: ScanS
           <RecommendView scanId={scanId} />
         </div>
       )}
+      {dupOpened && (
+        <div
+          id="panel-duplicates"
+          role="tabpanel"
+          aria-labelledby="tab-duplicates"
+          className="result-panel"
+          hidden={tab !== "duplicates"}
+        >
+          <DupView scanId={scanId} />
+        </div>
+      )}
     </>
   );
 }
 
-type Tab = "map" | "recommend";
-const TABS: Tab[] = ["map", "recommend"];
+type Tab = "map" | "recommend" | "duplicates";
+const TABS: Tab[] = ["map", "recommend", "duplicates"];
 
 /** 결과 보기 탭. 왼쪽·오른쪽 화살표로도 옮길 수 있다(탭 목록의 일반적인 키보드 동작). */
 function ResultTabs({ tab, onChange }: { tab: Tab; onChange: (tab: Tab) => void }) {
   const { t } = useTranslation();
-  const refs = useRef<Record<Tab, HTMLButtonElement | null>>({ map: null, recommend: null });
+  const refs = useRef<Record<Tab, HTMLButtonElement | null>>({ map: null, recommend: null, duplicates: null });
 
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;

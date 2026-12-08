@@ -25,9 +25,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-os = "2"
 tauri-plugin-dialog = "2"
+# 중복 파일 비교용 해시(v0.4). 256비트 암호 해시라 우연히 같을 확률을 무시할 수 있고, SIMD로 빠르다.
+blake3 = "1.8"
 
 # Microsoft가 관리하는 Windows API 바인딩. 드라이브 사용량(진행률 어림), 시스템·다운로드·임시 폴더 위치,
-# 휴지통 크기 조회, 폴더·휴지통을 탐색기로 열기(v0.3 정리 추천)에 쓴다. 파일을 바꾸지 않는다.
+# 휴지통 크기 조회, 폴더·휴지통을 탐색기로 열기(v0.3 정리 추천), 중복 찾기에서 연 파일의 실제 경로·파일 ID 조회(v0.4)에 쓴다.
+# 파일을 바꾸지 않는다.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

@@ -4,11 +4,12 @@
 //! 스캔은 전용 스레드를 만들어 넘긴 뒤 바로 돌아온다.
 
 use crate::scan::NodeId;
+use crate::scan::duplicates::{DupFilePage, DupGroupPage, MinSize};
 use crate::scan::locations::{self, ChainError, Environment, LocationKind, LocationReport};
 use crate::scan::recommend::{AgePeriod, RecList};
 use crate::scan::reveal::RevealError;
 use crate::scan::service::{
-    self, MeasureError, ScanEvent, ScanId, ScanService, ScanStatus, StartError,
+    self, DupError, DupEvent, MeasureError, ScanEvent, ScanId, ScanService, ScanStatus, StartError,
 };
 use crate::scan::system_paths;
 use crate::scan::treemap::Treemap;
@@ -225,6 +226,62 @@ fn reveal_error(err: ChainError) -> RevealError {
         ChainError::Changed => RevealError::Changed,
         ChainError::Failed => RevealError::Failed,
     }
+}
+
+/// 중복 찾기를 시작하고 작업 번호를 돌려준다(F-DUP-1 ~ 5, v0.4). 진행·완료·취소는 `on_event` 채널로 온다.
+/// 후보 고르기(디스크를 읽지 않음)는 잠금 안에서 하므로 메인 스레드를 피해 `async`로 둔다.
+/// 파일 읽기는 전용 스레드 하나가 한다(HDD에서 번갈아 읽지 않도록, 측정 뒤 병렬화를 판단).
+#[tauri::command]
+pub async fn start_duplicates(
+    scan_id: ScanId,
+    min_size: MinSize,
+    on_event: Channel<DupEvent>,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<u64, DupError> {
+    let reservation = service.reserve_duplicates(scan_id, min_size)?;
+    let dup_id = reservation.dup_id;
+    let worker_service = Arc::clone(service.inner());
+    let spawned = std::thread::Builder::new()
+        .name("bium-duplicates".into())
+        .spawn(move || {
+            service::run_duplicates_worker(&worker_service, reservation, |event| {
+                let _ = on_event.send(event);
+            });
+        });
+    if spawned.is_err() {
+        service.abandon_duplicates(dup_id);
+        return Err(DupError::SpawnFailed);
+    }
+    Ok(dup_id)
+}
+
+/// 진행 중인 중복 찾기에 취소 신호를 보낸다. 실제로 멈추면 `cancelled` 이벤트가 온다.
+#[tauri::command]
+pub fn cancel_duplicates(dup_id: u64, service: State<'_, Arc<ScanService>>) -> bool {
+    service.cancel_duplicates(dup_id)
+}
+
+/// 중복 그룹 목록(낭비 용량 순).
+#[tauri::command]
+pub async fn get_duplicate_groups(
+    dup_id: u64,
+    offset: u32,
+    limit: u32,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<DupGroupPage, DupError> {
+    service.duplicate_groups(dup_id, offset, limit)
+}
+
+/// 한 그룹의 파일 목록. 탐색기에서 보기는 기존 `reveal_item`에 파일의 항목 ID를 넘긴다.
+#[tauri::command]
+pub async fn get_duplicate_files(
+    dup_id: u64,
+    group: u32,
+    offset: u32,
+    limit: u32,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<DupFilePage, DupError> {
+    service.duplicate_files(dup_id, group, offset, limit)
 }
 
 /// 화면이 다시 뜰 때(새로고침 등) 실행 중인 스캔과 마지막 결과를 알아낸다.

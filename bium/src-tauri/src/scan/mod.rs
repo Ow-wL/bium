@@ -7,6 +7,7 @@
 #[cfg(feature = "bench")]
 pub mod bench;
 pub mod category;
+pub mod duplicates;
 pub mod locations;
 pub mod recommend;
 pub mod reveal;

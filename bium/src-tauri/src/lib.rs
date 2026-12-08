@@ -67,6 +67,10 @@ pub fn run() {
             commands::measure_locations,
             commands::reveal_temp_file,
             commands::open_location,
+            commands::start_duplicates,
+            commands::cancel_duplicates,
+            commands::get_duplicate_groups,
+            commands::get_duplicate_files,
             commands::get_settings,
             commands::set_settings,
         ])

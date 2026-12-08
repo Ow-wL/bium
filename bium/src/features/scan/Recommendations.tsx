@@ -29,8 +29,8 @@ const OLD_MIN_SIZE = 50 * 1024 * 1024;
 type ListKind = "large" | "old" | "temp";
 const LIST_KINDS: ListKind[] = ["large", "old", "temp"];
 
-/** 목록 한 행. 세 목록(큰 파일, 오래된 파일, 임시 파일)이 같은 모양으로 그린다. */
-interface Row {
+/** 목록 한 행. 세 목록(큰 파일, 오래된 파일, 임시 파일)과 중복 파일 목록이 같은 모양으로 그린다. */
+export interface Row {
   key: string;
   name: string;
   folder: string;
@@ -40,6 +40,8 @@ interface Row {
   caution: Caution | null;
   /** 탐색기에서 위치 보기. 경로가 아니라 ID(또는 측정 번호와 순번)를 보낸다. */
   reveal: () => Promise<void>;
+  /** 주의 표시 외에 더 붙일 배지(예: 하드 링크). */
+  badges?: { key: string; label: string; title: string }[];
 }
 
 /**
@@ -382,7 +384,7 @@ function TempFileList({ state }: { state: LocationsState }) {
 }
 
 /** 선택 정보 줄 + 머리 줄 + 행들. 행을 고르고 "탐색기에서 위치 보기"를 누른다(두 번 눌러도 된다). */
-function FileRows({
+export function FileRows({
   explain,
   summary,
   rows,
@@ -454,6 +456,9 @@ function FileRows({
               {selected.caution && (
                 <span className="selection-caution">{t(`rec.cautionHelp.${selected.caution}`)}</span>
               )}
+              {!selected.caution && selected.badges?.[0] && (
+                <span className="selection-caution">{selected.badges[0].title}</span>
+              )}
             </>
           ) : (
             <span className="muted">{t("selection.label")}: —</span>
@@ -511,6 +516,11 @@ function FileRows({
                         {t(`rec.cautions.${row.caution}`)}
                       </span>
                     )}
+                    {row.badges?.map((badge) => (
+                      <span key={badge.key} className="badge" title={badge.title}>
+                        {badge.label}
+                      </span>
+                    ))}
                   </span>
                   <span className="rec-folder" title={row.folder}>
                     {row.folder}
