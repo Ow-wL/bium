@@ -60,7 +60,11 @@ impl MinSize {
 #[derive(Debug, Clone)]
 pub struct Candidate {
     pub id: NodeId,
+    /// 스캔 결과의 경로(화면 표시용).
     pub path: PathBuf,
+    /// 열린 핸들의 실제 경로와 비교할 경로: 스캔 루트의 실제 경로 + 루트 아래 이름들.
+    /// 루트가 짧은 이름(`C:\PROGRA~1`)이나 다른 대소문자로 적혀도 실제 경로는 긴 이름이라 맞춰 둔다.
+    pub expected: PathBuf,
     pub size: u64,
     pub modified: Option<SystemTime>,
     /// 스캔 때의 속성. 주의 표시(시스템 파일)에 쓴다.
@@ -106,6 +110,14 @@ pub fn candidates(tree: &ScanTree, min_size: MinSize, dirs: &SystemDirs) -> Cand
     // 큰 크기부터: 낭비가 클 가능성이 높은 묶음을 먼저 읽는다. 순서를 정해 두면 결과도 매번 같다.
     sizes.sort_unstable_by_key(|(size, _)| std::cmp::Reverse(*size));
 
+    // 루트의 실제 경로를 한 번 구한다. 실패하면 스캔 경로를 그대로 쓴다(비교에서 다르면 빼므로 안전한 쪽).
+    let real_root = imp::final_dir(&tree.root_path);
+    let expected_of = |path: &Path| match (&real_root, path.strip_prefix(&tree.root_path)) {
+        (Some(root), Ok(rel)) if rel.as_os_str().is_empty() => root.clone(),
+        (Some(root), Ok(rel)) => root.join(rel),
+        _ => path.to_path_buf(),
+    };
+
     let mut result = Candidates {
         special_files,
         scan_partial: tree.is_partial(),
@@ -116,9 +128,11 @@ pub fn candidates(tree: &ScanTree, min_size: MinSize, dirs: &SystemDirs) -> Cand
             .into_iter()
             .filter_map(|id| {
                 let node = tree.node(id)?;
+                let path = tree.path_of(id)?;
                 Some(Candidate {
                     id,
-                    path: tree.path_of(id)?,
+                    expected: expected_of(&path),
+                    path,
                     size,
                     modified: node.modified,
                     attributes: node.attributes,
@@ -128,7 +142,7 @@ pub fn candidates(tree: &ScanTree, min_size: MinSize, dirs: &SystemDirs) -> Cand
         if members.len() < 2 {
             continue;
         }
-        if members.iter().all(|c| is_protected(&c.path, dirs)) {
+        if members.iter().all(|c| is_protected(&c.expected, dirs)) {
             result.protected_groups += 1;
             continue;
         }
@@ -530,7 +544,7 @@ fn open_checked(cand: &Candidate) -> Result<Opened, Skip> {
     }
     check_unchanged(&file, cand)?;
     let final_path = imp::final_path(&file).ok_or(Skip::ReadFailed)?;
-    if !same_path(&final_path, &cand.path) {
+    if !same_path(&final_path, &cand.expected) {
         return Err(Skip::PathChanged);
     }
     let (key, links) = imp::identity(&file).ok_or(Skip::ReadFailed)?;
@@ -585,14 +599,25 @@ mod imp {
     use std::os::windows::io::AsRawHandle;
     use std::path::{Path, PathBuf};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_BASIC_INFO, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_FLAG_SEQUENTIAL_SCAN, FILE_ID_INFO, FILE_NAME_NORMALIZED, FILE_STANDARD_INFO,
-        FileBasicInfo, FileIdInfo, FileStandardInfo, GetFileInformationByHandleEx,
-        GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+        FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN, FILE_ID_INFO,
+        FILE_NAME_NORMALIZED, FILE_STANDARD_INFO, FileBasicInfo, FileIdInfo, FileStandardInfo,
+        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
     };
 
     /// 읽기 전용으로 연다. 공유 모드는 Rust 기본값(읽기·쓰기·삭제 공유)이라 다른 프로그램을 막지 않는다.
     /// `OPEN_NO_RECALL`은 원격 저장소 파일을 불러오지 말라는 보조 힌트다(클라우드 판단은 속성으로 따로 한다).
+    /// 폴더의 실제 경로(짧은 이름은 긴 이름으로, 대소문자는 디스크에 적힌 대로).
+    /// 폴더 핸들은 `FILE_FLAG_BACKUP_SEMANTICS`로 연다. 스캔 루트는 사용자가 고른 곳이라 링크여도 따라간다.
+    pub fn final_dir(path: &Path) -> Option<PathBuf> {
+        let dir = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .ok()?;
+        final_path(&dir)
+    }
+
     pub fn open(path: &Path) -> io::Result<File> {
         OpenOptions::new()
             .read(true)
@@ -700,6 +725,9 @@ mod imp {
         0
     }
     pub fn final_path(_file: &File) -> Option<PathBuf> {
+        None
+    }
+    pub fn final_dir(_path: &Path) -> Option<PathBuf> {
         None
     }
     pub fn identity(_file: &File) -> Option<(FileKey, u32)> {
@@ -944,6 +972,37 @@ mod tests {
             .collect()
     }
 
+    /// 짧은 이름(8.3)으로 적은 경로. 볼륨이 짧은 이름을 만들지 않으면 긴 경로 그대로다.
+    #[cfg(windows)]
+    fn short_path(path: &Path) -> PathBuf {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: `wide`는 0으로 끝나고 `buf`는 1024개의 u16을 쓸 수 있다.
+        let len = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), 1024) } as usize;
+        assert!(len > 0 && len < buf.len());
+        PathBuf::from(std::ffi::OsString::from_wide(&buf[..len]))
+    }
+
+    /// 스캔 루트를 짧은 이름으로 골라도(CI의 `C:\Users\RUNNER~1\...` 임시 폴더처럼) 경로가 바뀐 것으로 보지 않는다.
+    #[cfg(windows)]
+    #[test]
+    fn short_name_root_is_not_a_changed_path() {
+        let tmp = TempDir::new().unwrap();
+        let long = tmp.path().join("a folder with a long name");
+        fs::create_dir(&long).unwrap();
+        let data = content(150 * KB, 5, 0);
+        fs::write(long.join("x.bin"), &data).unwrap();
+        fs::write(long.join("y.bin"), &data).unwrap();
+
+        let root = short_path(&long);
+        let tree = scan_dir(&root);
+        let (_, outcome) = run(&tree, MinSize::Kb100);
+        assert_eq!(outcome.skipped.total(), 0, "{:?}", outcome.skipped);
+        assert_eq!(outcome.groups.len(), 1);
+    }
+
     #[test]
     fn groups_same_content_and_splits_same_size_different_content() {
         let tmp = TempDir::new().unwrap();
@@ -1046,9 +1105,11 @@ mod tests {
         assert!(c.groups.is_empty(), "파일 하나는 후보가 아니다");
 
         // 앞부분 단계에서 본 파일을, 전체 단계 전에 크기·수정 시각이 같은 다른 파일로 바꾼다.
+        let real = imp::final_dir(root).unwrap();
         let cand = Candidate {
             id: 1,
             path: root.join("p.bin"),
+            expected: real.join("p.bin"),
             size: data.len() as u64,
             modified: fs::metadata(root.join("p.bin")).unwrap().modified().ok(),
             attributes: 0,
@@ -1090,6 +1151,7 @@ mod tests {
         let cand = Candidate {
             id: 1,
             path: path.clone(),
+            expected: imp::final_dir(tmp.path()).unwrap().join("p.bin"),
             size: data.len() as u64,
             modified: Some(modified),
             attributes: 0,
@@ -1166,9 +1228,11 @@ mod tests {
         fs::write(root.join("pf").join("3.bin"), &other).unwrap();
         fs::write(root.join("4.bin"), &other).unwrap();
 
+        // 실제 앱의 보호 경로는 Known Folder API가 주는 실제 경로(긴 이름)다.
+        let real = imp::final_dir(root).unwrap();
         let dirs = SystemDirs {
-            windows: Some(root.join("win")),
-            program_files: vec![root.join("pf")],
+            windows: Some(real.join("win")),
+            program_files: vec![real.join("pf")],
             program_data: None,
         };
         let tree = scan_dir(root);
