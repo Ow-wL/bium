@@ -69,6 +69,13 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
 
 fn main() -> windows::core::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args[1] == "direct" {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        for path in &args[2..] {
+            direct(path);
+        }
+        return Ok(());
+    }
     let flags = match args[1].as_str() {
         "trash" => FOF_NO_UI | FOF_ALLOWUNDO | FOF_WANTNUKEWARNING,
         "recycle" => FOF_NO_UI | FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE,
@@ -97,4 +104,33 @@ fn main() -> windows::core::Result<()> {
         println!("  result={:?} exists after: {}", result.map_err(|e| format!("{:#010x}", e.code().0)), std::path::Path::new(path).exists());
     }
     Ok(())
+}
+
+/// ITransferSource::RecycleItem을 직접 부른다(IFileOperation의 복사 엔진을 거치지 않음).
+fn direct(path: &str) {
+    println!("== direct {path} (exists before: {})", std::path::Path::new(path).exists());
+    let result: windows::core::Result<IShellItem> = (|| unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        let parent = item.GetParent()?;
+        let source: ITransferSource = parent.BindToHandler(None, &BHID_Transfer)?;
+        let bin: IShellItem = SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)?;
+        source.RecycleItem(&item, &bin, TSF_NORMAL.0 as u32)
+    })();
+    match result {
+        Ok(newly) => {
+            let shown = unsafe {
+                match newly.GetDisplayName(SIGDN_FILESYSPATH) {
+                    Ok(p) => {
+                        let s = p.to_string().unwrap_or_default();
+                        CoTaskMemFree(Some(p.0 as _));
+                        s
+                    }
+                    Err(e) => format!("<name err {:#010x}>", e.code().0),
+                }
+            };
+            println!("  RecycleItem ok newly={shown}");
+        }
+        Err(e) => println!("  RecycleItem err={:#010x} {}", e.code().0, e.message()),
+    }
+    println!("  exists after: {}", std::path::Path::new(path).exists());
 }
