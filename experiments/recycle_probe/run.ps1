@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Continue'
 $probe = Join-Path $PSScriptRoot 'target\debug\recycle_probe.exe'
 # 휴지통 설정을 바꾸는 볼륨과 같은 볼륨(C:)에 테스트 파일을 둔다.
-$work = 'C:ium-probe'
+$work = 'C:\bium-probe'
 New-Item -ItemType Directory -Force $work | Out-Null
 function New-TestFile([string]$name, [int]$mb) { $p = Join-Path $work $name; $f = [IO.File]::Create($p); $f.SetLength([int64]$mb * 1MB); $f.Close(); $p }
 function Show-Bin([string]$title) {
