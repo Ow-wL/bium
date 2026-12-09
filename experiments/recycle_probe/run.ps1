@@ -75,6 +75,20 @@ $p = New-TestFile 'readonly.bin' 1
 Set-ItemProperty $p -Name IsReadOnly -Value $true
 Invoke-Probe @('direct', $p)
 
+"`n===== 8. long path (> 260 chars): direct, plain and \?\ prefixed"
+$long = $work + '\' + ('d' * 120) + '\' + ('e' * 120)
+New-Item -ItemType Directory -Force ('\\?\' + $long) | Out-Null
+foreach ($n in 'long-a.bin', 'long-b.bin') { $f = [IO.File]::Create('\\?\' + $long + '\' + $n); $f.SetLength(1MB); $f.Close() }
+"path length: $(($long + '\long-a.bin').Length)  LongPathsEnabled: $((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem').LongPathsEnabled)"
+Invoke-Probe @('direct', ($long + '\long-a.bin'))
+Invoke-Probe @('direct', ('\\?\' + $long + '\long-b.bin'))
+
+"`n===== 9. hard link (2 names): direct moves one name"
+$h1 = New-TestFile 'hl-a.bin' 1
+New-Item -ItemType HardLink -Path "$work\hl-b.bin" -Target $h1 | Out-Null
+Invoke-Probe @('direct', $h1)
+"hl-b exists: $(Test-Path "$work\hl-b.bin")"
+
 "`n===== remaining test files"
 Get-ChildItem -Recurse $work | ForEach-Object { '  ' + $_.FullName + ' ' + $_.Length }
 Show-Bin 'end'

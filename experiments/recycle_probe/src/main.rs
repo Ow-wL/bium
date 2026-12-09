@@ -109,6 +109,8 @@ fn main() -> windows::core::Result<()> {
 /// ITransferSource::RecycleItem을 직접 부른다(IFileOperation의 복사 엔진을 거치지 않음).
 fn direct(path: &str) {
     println!("== direct {path} (exists before: {})", std::path::Path::new(path).exists());
+    let before = file_id(path);
+    println!("  id before: {before:?}");
     let result: windows::core::Result<IShellItem> = (|| unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
         let parent = item.GetParent()?;
@@ -129,8 +131,36 @@ fn direct(path: &str) {
                 }
             };
             println!("  RecycleItem ok newly={shown}");
+            let after = file_id(&shown);
+            println!("  id of newly: {after:?} same={}", before.is_some() && before == after);
         }
         Err(e) => println!("  RecycleItem err={:#010x} {}", e.code().0, e.message()),
     }
     println!("  exists after: {}", std::path::Path::new(path).exists());
+}
+
+/// 볼륨 일련번호 + 128비트 파일 ID. 폴더도 열 수 있게 BACKUP_SEMANTICS, 링크는 따라가지 않는다.
+fn file_id(path: &str) -> Option<String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx};
+    let f = std::fs::OpenOptions::new()
+        .access_mode(0x80)
+        .share_mode(7)
+        .custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(path)
+        .ok()?;
+    let mut info = FILE_ID_INFO::default();
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(f.as_raw_handle()),
+            FileIdInfo,
+            &mut info as *mut _ as _,
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+        .ok()?
+    };
+    let id: String = info.FileId.Identifier.iter().map(|b| format!("{b:02x}")).collect();
+    Some(format!("{:016x}:{id}", info.VolumeSerialNumber))
 }
