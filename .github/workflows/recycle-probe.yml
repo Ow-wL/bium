@@ -1,0 +1,22 @@
+# 실험용(exp/recycle-probe 브랜치에서만): 휴지통 이동이 영구 삭제로 바뀌는 경우를 일회용 Windows VM에서 확인한다.
+name: recycle-probe
+
+on:
+  push:
+    branches:
+      - exp/recycle-probe
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Build probe
+        run: cargo build --locked --manifest-path experiments/recycle_probe/Cargo.toml
+      - name: Run experiments
+        shell: pwsh
+        run: ./experiments/recycle_probe/run.ps1
