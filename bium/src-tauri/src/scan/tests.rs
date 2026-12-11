@@ -513,6 +513,8 @@ fn tree_with_dirs(n: usize) -> ScanTree {
         cancelled: false,
         child_offsets: Vec::new(),
         child_ids: Vec::new(),
+        removed: Default::default(),
+        child_live_end: Vec::new(),
     }
 }
 
@@ -576,4 +578,45 @@ fn failure_arriving_after_cancel_is_not_recorded() {
         "취소 뒤에 도착한 결과는 반영하지 않는다"
     );
     assert!(tree.nodes[1].incomplete);
+}
+
+/// 휴지통으로 보낸 파일을 결과에서 빼기(v0.5, 설계 7.2). 파일을 실제로 지우지 않고 트리만 바꾼다.
+#[test]
+fn removing_files_updates_ancestors_order_and_queries() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write_file(&root.join("a/big.bin"), 500);
+    write_file(&root.join("a/small.bin"), 10);
+    write_file(&root.join("b/mid.bin"), 300);
+    write_file(&root.join("top.bin"), 50);
+    let mut tree = scan_ok(root);
+    let (a, b, big, small) = (
+        find(&tree, "a"),
+        find(&tree, "b"),
+        find(&tree, "big.bin"),
+        find(&tree, "small.bin"),
+    );
+    assert_eq!(tree.children(ROOT_ID)[0], a, "처음엔 a(510)가 맨 앞");
+
+    // 폴더나 루트는 빼지 않는다. 같은 파일을 두 번 줘도 한 번만 뺀다.
+    assert_eq!(tree.exclude_files(&[a, ROOT_ID, big, big]), 1);
+    assert_eq!(tree.root().size, 360);
+    assert_eq!(tree.root().file_count, 3);
+    assert_eq!(tree.node(a).unwrap().size, 10);
+    assert_eq!(tree.node(a).unwrap().file_count, 1);
+    assert!(tree.node(big).is_none() && !tree.is_live(big));
+    assert!(tree.path_of(big).is_none());
+    assert_eq!(tree.children(a), [small]);
+    // 크기가 바뀐 a가 b(300)·top(50) 뒤로 간다.
+    let order: Vec<_> = tree.children(ROOT_ID).to_vec();
+    assert_eq!(order, [b, find(&tree, "top.bin"), a]);
+    assert_eq!(tree.child_row(ROOT_ID, small), Some((2, a)));
+    assert_eq!(tree.child_row(a, big), None);
+
+    // 폴더의 마지막 파일까지 빼면 빈 폴더가 남는다.
+    assert_eq!(tree.exclude_files(&[small]), 1);
+    assert!(tree.children(a).is_empty());
+    assert_eq!(tree.node(a).unwrap().size, 0);
+    assert_eq!(tree.root().size, 350);
+    assert_eq!(tree.exclude_files(&[small]), 0);
 }

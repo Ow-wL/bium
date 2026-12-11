@@ -9,7 +9,8 @@ use crate::scan::locations::{self, ChainError, Environment, LocationKind, Locati
 use crate::scan::recommend::{AgePeriod, RecList};
 use crate::scan::reveal::RevealError;
 use crate::scan::service::{
-    self, DupError, DupEvent, MeasureError, ScanEvent, ScanId, ScanService, ScanStatus, StartError,
+    self, DeleteError, DeleteEvent, DupError, DupEvent, ExecStarted, LogStatus, MeasureError,
+    PlanView, ScanEvent, ScanId, ScanService, ScanStatus, StartError, Target,
 };
 use crate::scan::system_paths;
 use crate::scan::treemap::Treemap;
@@ -17,8 +18,8 @@ use crate::scan::view::{ChildrenPage, QueryError, RowLocation, SkippedPage};
 use crate::settings::{SaveError, Settings, SettingsStore};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, State};
 
 /// 스캔을 시작하고 스캔 번호를 돌려준다. 진행·완료·실패는 `on_event` 채널로 온다.
 /// 경로 검사(없음, 폴더 아님, 링크 등)도 작업 스레드에서 하며 결과는 `Failed` 이벤트로 온다.
@@ -282,6 +283,101 @@ pub async fn get_duplicate_files(
     service: State<'_, Arc<ScanService>>,
 ) -> Result<DupFilePage, DupError> {
     service.duplicate_files(dup_id, group, offset, limit)
+}
+
+/// 앱 로컬 데이터 폴더(`%LOCALAPPDATA%\<identifier>`). 삭제 기록과 설정이 여기 있다.
+fn app_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_local_data_dir().ok()
+}
+
+/// 휴지통으로 보내기 전 준비(설계 2.1). 화면은 항목 ID만 보낸다. 고른 파일마다 보호 규칙·지금 상태를
+/// 확인해 확인 창에 보여 줄 목록을 돌려주고, 실행할 계획 하나를 저장한다. 파일은 바꾸지 않는다.
+#[tauri::command]
+pub async fn delete_prepare(
+    scan_id: ScanId,
+    generation: u64,
+    targets: Vec<Target>,
+    app: AppHandle,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<PlanView, DeleteError> {
+    let dir = app_dir(&app).ok_or(DeleteError::CannotStart)?;
+    let service = Arc::clone(service.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        service.prepare_delete(&dir, scan_id, generation, &targets)
+    })
+    .await
+    .map_err(|_| DeleteError::CannotStart)?
+}
+
+/// 준비한 계획을 실행한다(설계 2.2). 휴지통 이동은 전용 스레드에서 `delete::recycle::execute` 하나만 한다.
+/// 진행·끝은 `on_event` 채널로 온다. 기록을 열지 못하면 아무것도 하지 않는다.
+#[tauri::command]
+pub async fn delete_execute(
+    scan_id: ScanId,
+    generation: u64,
+    plan_id: u64,
+    on_event: Channel<DeleteEvent>,
+    app: AppHandle,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<ExecStarted, DeleteError> {
+    let dir = app_dir(&app).ok_or(DeleteError::CannotStart)?;
+    // 실행 표가 슬롯을 쥔다. 아래 어느 길로 끝나든 표가 버려지면 슬롯이 풀린다.
+    let ticket = service::begin_delete(service.inner(), scan_id, generation, plan_id)?;
+    let total = ticket.total();
+    // 기록 열기(복구 포함)와 보호 규칙 읽기는 디스크를 읽으므로 메인 스레드 밖에서 한다.
+    let ((journal, ctx, recovered), ticket) = tauri::async_runtime::spawn_blocking(move || {
+        service::open_for_delete(&dir, &ticket).map(|opened| (opened, ticket))
+    })
+    .await
+    .map_err(|_| DeleteError::CannotStart)??;
+    // COM을 이 스레드에서 초기화하므로 전용 스레드를 쓴다.
+    std::thread::Builder::new()
+        .name("bium-delete".into())
+        .spawn(move || {
+            service::run_delete_worker(ticket, ctx, journal, |event| {
+                let _ = on_event.send(event);
+            });
+        })
+        .map_err(|_| DeleteError::SpawnFailed)?;
+    Ok(ExecStarted { total, recovered })
+}
+
+/// 삭제 중 남은 항목을 취소한다. 그 계획을 실행 중일 때만 된다. 지금 옮기고 있는 항목은 끝까지 간다.
+#[tauri::command]
+pub fn delete_cancel(plan_id: u64, service: State<'_, Arc<ScanService>>) -> bool {
+    service.cancel_delete(plan_id)
+}
+
+/// 앱 시작 때 삭제 기록을 열어 지난 삭제 중 앱이 꺼졌던 항목을 확인한다(설계 6장).
+#[tauri::command]
+pub async fn get_delete_log_status(app: AppHandle) -> LogStatus {
+    let Some(dir) = app_dir(&app) else {
+        return LogStatus::Failed {
+            recovered: 0,
+            code: None,
+        };
+    };
+    tauri::async_runtime::spawn_blocking(move || service::log_status(&dir))
+        .await
+        .unwrap_or(LogStatus::Failed {
+            recovered: 0,
+            code: None,
+        })
+}
+
+/// 삭제 기록 파일을 탐색기에서 보여 준다. 경로는 여기서 정한다.
+#[tauri::command]
+pub async fn open_delete_log(app: AppHandle) -> Result<(), RevealError> {
+    let dir = app_dir(&app).ok_or(RevealError::Failed)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = service::log_file(&dir);
+        if !file.try_exists().unwrap_or(false) {
+            return Err(RevealError::NotFound);
+        }
+        tauri_plugin_opener::reveal_item_in_dir(&file).map_err(|_| RevealError::Failed)
+    })
+    .await
+    .map_err(|_| RevealError::Failed)?
 }
 
 /// 화면이 다시 뜰 때(새로고침 등) 실행 중인 스캔과 마지막 결과를 알아낸다.

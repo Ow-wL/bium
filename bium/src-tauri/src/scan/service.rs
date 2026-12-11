@@ -7,7 +7,7 @@ use super::duplicates::{
     self, CandidateCounts, Candidates, DupFilePage, DupGroupPage, DupSummary, FoundGroup, MinSize,
     Progress, Stage,
 };
-use super::locations::{LocationReport, Measured};
+use super::locations::{LocationReport, Measured, TempEntry};
 use super::recommend::{self, AgePeriod, RecList};
 use super::reveal::{RevealError, RevealTarget};
 use super::system_paths::{self, SystemDirs};
@@ -19,6 +19,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::SystemTime;
+
+mod delete_ops;
+pub use delete_ops::{
+    DeleteError, DeleteEvent, ExecStarted, LogStatus, PlanView, Target, begin_delete, log_file,
+    log_status, open_for_delete, run_delete_worker,
+};
 
 /// 스캔마다 새로 붙는 번호. 화면과 주고받는 모든 요청·이벤트에 붙여,
 /// 이전 스캔의 이벤트나 항목 ID가 새 스캔에 섞이지 않게 한다.
@@ -169,6 +175,12 @@ pub struct ScanStatus {
     pub running_scan_id: Option<ScanId>,
     pub last_scan_id: Option<ScanId>,
     pub last_summary: Option<ScanSummary>,
+    /// 결과 세대. 스캔이 끝나거나 삭제 결과를 반영할 때마다 늘어난다(설계 7.2). 바뀌면 화면은 목록을 다시 받는다.
+    pub generation: u64,
+    /// 임시 폴더에서 지운 파일처럼 본 결과에 반영하지 못한 삭제가 있었다(다시 스캔 안내).
+    pub outdated: bool,
+    /// 삭제를 준비하거나 실행하는 중이다.
+    pub deleting: bool,
 }
 
 /// 스캔 시작이 허락됐을 때 받는 것. 작업 스레드로 옮겨 간다.
@@ -176,6 +188,8 @@ pub struct ScanStatus {
 pub struct Reservation {
     pub scan_id: ScanId,
     pub cancel: Arc<AtomicBool>,
+    /// 작업 스레드가 실제로 끝날 때(이 값이 버려질 때) "돌고 있음"에서 빠진다(설계 7.1).
+    _alive: Arc<()>,
 }
 
 struct Running {
@@ -203,12 +217,24 @@ pub struct DupReservation {
     pub min_size: MinSize,
     pub cancel: Arc<AtomicBool>,
     pub candidates: Candidates,
+    _alive: Arc<()>,
 }
 
 struct Completed {
     scan_id: ScanId,
     tree: ScanTree,
     summary: ScanSummary,
+}
+
+impl Inner {
+    /// 디스크를 읽거나 쓰는 작업이 실제로 돌고 있거나 예약돼 있다.
+    fn disk_busy(&self) -> bool {
+        self.running.is_some()
+            || self.measuring.is_some()
+            || self.dup_running.is_some()
+            || self.delete.is_some()
+            || Arc::strong_count(&self.workers) > 1
+    }
 }
 
 #[derive(Default)]
@@ -219,12 +245,26 @@ struct Inner {
     /// 위치 측정(F-REC-3). 본 스캔과 번호를 따로 쓴다. 측정 중에도 본 스캔 결과는 그대로 조회할 수 있다.
     next_measure_id: u64,
     measuring: Option<Running>,
-    /// 마지막 측정의 번호와 임시 파일 목록의 실제 경로(탐색기에서 보기용).
-    temp_paths: Option<(u64, Vec<PathBuf>)>,
+    /// 마지막 측정의 번호와 임시 파일 목록의 실제 경로·측정 값(탐색기에서 보기, 삭제 준비).
+    temp_entries: Option<(u64, Vec<TempEntry>)>,
     /// 중복 찾기(v0.4). 위치 측정처럼 번호를 따로 쓴다.
     next_dup_id: u64,
     dup_running: Option<DupRunning>,
     dup_last: Option<DupDone>,
+    /// 디스크 작업 스레드의 생존 표시. 예약마다 복제본을 작업에 넘기고, 작업 스레드가 실제로 끝나 복제본이
+    /// 버려지면 참조 수가 줄어든다. 예약이 지워졌어도(새 스캔이 측정을 취소) 스레드가 돌고 있으면 센다.
+    workers: Arc<()>,
+    /// 결과 세대(`ScanStatus::generation`).
+    generation: u64,
+    /// 삭제 준비·실행 중(설계 7.1). 이때는 스캔·측정·중복 찾기를 시작하지 않는다.
+    delete: Option<delete_ops::Slot>,
+    /// 마지막으로 준비한 삭제 계획(하나만, 한 번 실행하면 사라진다).
+    plan: Option<delete_ops::StoredPlan>,
+    next_plan_id: u64,
+    /// 결과를 확인할 수 없었던 항목. 다시 스캔할 때까지 다시 준비하지 못하게 막는다.
+    pending: Vec<delete_ops::Pending>,
+    /// 본 결과에 반영하지 못한 삭제가 있었다.
+    outdated: bool,
 }
 
 /// Tauri의 managed state로 등록되는 스캔 관리자.
@@ -248,9 +288,11 @@ impl ScanService {
     /// 두 요청이 동시에 와도 하나만 통과한다.
     pub fn reserve(&self) -> Result<Reservation, StartError> {
         let mut inner = self.lock();
-        if inner.running.is_some() {
+        // 삭제 준비·실행 중에는 스캔을 시작하지 않는다(측정·중복처럼 취소하고 먼저 가지 않는다).
+        if inner.running.is_some() || inner.delete.is_some() {
             return Err(StartError::AlreadyRunning);
         }
+        inner.plan = None;
         // 위치 측정과 본 스캔이 함께 디스크를 읽지 않게, 새 스캔이 먼저다. 측정은 곧 멈추고 결과는 버려진다.
         if let Some(measuring) = inner.measuring.take() {
             measuring.cancel.store(true, Ordering::Relaxed);
@@ -268,7 +310,11 @@ impl ScanService {
             scan_id,
             cancel: Arc::clone(&cancel),
         });
-        Ok(Reservation { scan_id, cancel })
+        Ok(Reservation {
+            scan_id,
+            cancel,
+            _alive: Arc::clone(&inner.workers),
+        })
     }
 
     /// 스레드를 만들지 못했을 때 예약을 되돌린다. 안 그러면 계속 "이미 스캔 중"이 된다.
@@ -297,6 +343,9 @@ impl ScanService {
             running_scan_id: inner.running.as_ref().map(|r| r.scan_id),
             last_scan_id: inner.last.as_ref().map(|c| c.scan_id),
             last_summary: inner.last.as_ref().map(|c| c.summary.clone()),
+            generation: inner.generation,
+            outdated: inner.outdated,
+            deleting: inner.delete.is_some(),
         }
     }
 
@@ -407,8 +456,8 @@ impl ScanService {
     /// 본 스캔 중이거나 이미 측정 중이어도 거절한다.
     pub fn reserve_measure(&self, scan_id: ScanId) -> Result<Reservation, MeasureError> {
         let mut inner = self.lock();
-        // 디스크를 읽는 작업은 한 번에 하나: 본 스캔, 위치 측정, 중복 찾기.
-        if inner.running.is_some() || inner.measuring.is_some() || inner.dup_running.is_some() {
+        // 디스크를 쓰는 작업은 한 번에 하나: 본 스캔, 위치 측정, 중복 찾기, 삭제.
+        if inner.disk_busy() {
             return Err(MeasureError::AlreadyRunning);
         }
         if !inner.last.as_ref().is_some_and(|c| c.scan_id == scan_id) {
@@ -424,6 +473,7 @@ impl ScanService {
         Ok(Reservation {
             scan_id: id,
             cancel,
+            _alive: Arc::clone(&inner.workers),
         })
     }
 
@@ -445,7 +495,7 @@ impl ScanService {
         if !current {
             return None;
         }
-        inner.temp_paths = Some((measure_id, measured.temp_paths));
+        inner.temp_entries = Some((measure_id, measured.temp_entries));
         Some(measured.report)
     }
 
@@ -465,8 +515,10 @@ impl ScanService {
     /// 마지막 측정의 임시 파일 경로. 다른 측정의 번호면 `None`.
     pub fn temp_file_path(&self, measure_id: u64, index: u32) -> Option<PathBuf> {
         let inner = self.lock();
-        match &inner.temp_paths {
-            Some((id, paths)) if *id == measure_id => paths.get(index as usize).cloned(),
+        match &inner.temp_entries {
+            Some((id, entries)) if *id == measure_id => {
+                entries.get(index as usize).map(|e| e.path.clone())
+            }
             _ => None,
         }
     }
@@ -481,7 +533,7 @@ impl ScanService {
         // 시스템 폴더 위치는 COM을 쓰므로 잠금 밖에서 먼저 읽어 둔다.
         let dirs = self.system_dirs();
         let mut inner = self.lock();
-        if inner.running.is_some() || inner.measuring.is_some() || inner.dup_running.is_some() {
+        if inner.disk_busy() {
             return Err(DupError::AlreadyRunning);
         }
         let tree = match &inner.last {
@@ -507,6 +559,7 @@ impl ScanService {
             min_size,
             cancel,
             candidates,
+            _alive: Arc::clone(&inner.workers),
         })
     }
 
@@ -664,6 +717,9 @@ impl ScanService {
         // 결과를 먼저 저장하고 나서 이벤트를 보낸다. 화면이 "끝남"을 받고 바로 조회해도 결과가 있다.
         Some(match result {
             Ok(tree) => {
+                inner.generation += 1;
+                inner.pending.clear();
+                inner.outdated = false;
                 let summary = ScanSummary::of(&tree);
                 inner.last = Some(Completed {
                     scan_id,
@@ -734,6 +790,7 @@ pub fn run_duplicates_worker(
         min_size,
         cancel,
         candidates,
+        _alive,
     } = reservation;
     // 예상치 못한 패닉이 나도 "중복 찾는 중" 상태가 영원히 남지 않게 한다.
     let mut guard = AbandonDupOnDrop {
@@ -819,7 +876,11 @@ mod tests {
                 locations: Vec::new(),
                 temp_files: Vec::new(),
             },
-            temp_paths: vec![PathBuf::from(r"C:\t\a.tmp")],
+            temp_entries: vec![TempEntry {
+                path: PathBuf::from(r"C:\t\a.tmp"),
+                size: 1,
+                modified: None,
+            }],
         }
     }
 
@@ -850,6 +911,8 @@ mod tests {
         assert!(service.temp_file_path(m.scan_id, 0).is_some());
         assert!(service.temp_file_path(m.scan_id, 1).is_none());
         assert!(service.temp_file_path(m.scan_id + 1, 0).is_none());
+        // 작업 스레드가 끝나면 예약 값이 버려진다(그때 "돌고 있음"에서 빠진다).
+        drop(m);
 
         // 새 스캔을 예약하면 진행 중인 측정은 취소되고 그 결과는 버려진다.
         let m2 = service.reserve_measure(scan_id).unwrap();
@@ -860,18 +923,21 @@ mod tests {
                 .finish_measure(m2.scan_id, measured(m2.scan_id))
                 .is_none()
         );
+        drop(m2);
         // 본 스캔 중에는 측정을 시작하지 않는다.
         assert_eq!(
             service.reserve_measure(scan_id).unwrap_err(),
             MeasureError::AlreadyRunning
         );
         service.release(scan.scan_id);
+        drop(scan);
 
         // 작업이 끝을 알리지 못하고 사라져도(패닉) 예약을 풀면 다시 측정할 수 있다.
         let m3 = service.reserve_measure(scan_id).unwrap();
         service.abandon_measure(m3.scan_id + 1);
         assert!(service.reserve_measure(scan_id).is_err());
         service.abandon_measure(m3.scan_id);
+        drop(m3);
         assert!(service.reserve_measure(scan_id).is_ok());
     }
 
@@ -943,6 +1009,7 @@ mod tests {
                 .all(|e| !matches!(e, DupEvent::Finished { .. }))
         );
         service.release(scan.scan_id);
+        drop(scan);
 
         // 사용자가 취소: Cancelled, 결과 없음, 다시 시작할 수 있다.
         let scan_id = {
@@ -964,6 +1031,7 @@ mod tests {
         // 작업이 끝을 알리지 못하고 사라져도 예약을 풀면 다시 시작할 수 있다.
         let dup4 = service.reserve_duplicates(scan_id, MinSize::Kb100).unwrap();
         service.abandon_duplicates(dup4.dup_id);
+        drop(dup4);
         assert!(service.reserve_duplicates(scan_id, MinSize::Kb100).is_ok());
     }
 

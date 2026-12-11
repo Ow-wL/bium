@@ -28,6 +28,7 @@ pub const ROTATE_AT: u64 = 5 * 1024 * 1024;
 
 const ERROR_SHARING_VIOLATION: i32 = 32;
 const FILE_SHARE_READ: u32 = 0x1;
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 #[derive(Debug)]
 pub enum OpenError {
@@ -85,6 +86,9 @@ pub struct Journal {
     /// 파일에 쓰다가 한 번 실패하면 줄이 반쯤 남았을 수 있으므로 이번 잠금 동안은 더 쓰지 않는다.
     /// 다음에 열 때 잘린 꼬리를 고친다. (JSON으로 바꾸다 실패한 경우는 파일에 손대지 않았으므로 해당하지 않는다.)
     poisoned: bool,
+    /// 시험용: 이 횟수만큼 쓴 뒤 다음 쓰기를 실패시킨다.
+    #[cfg(test)]
+    fail_after: Option<u32>,
     /// 잠금 파일 핸들. 들고 있는 것 자체가 잠금이다.
     _lock: File,
 }
@@ -115,6 +119,8 @@ impl Journal {
             dir: dir.to_path_buf(),
             log: None,
             poisoned: false,
+            #[cfg(test)]
+            fail_after: None,
             _lock: lock,
         };
         let mut report = Report::default();
@@ -176,12 +182,15 @@ impl Journal {
     }
 
     /// 결과 기록. `bin_settings_missing`은 사전 검사 때 이 드라이브의 휴지통 설정 키가 없었는지다(검사 전에 끝난 항목은 `None`).
+    /// `bin_file_id`는 휴지통 안에서 확인한 새 항목의 파일 ID다. 승인한 파일과 다른 파일이 옮겨졌을 때
+    /// 나중에 어떤 파일이었는지 대조할 수 있게 남긴다.
     pub fn outcome(
         &mut self,
         job: &JobId,
         seq: u32,
         status: &Status,
         bin_settings_missing: Option<bool>,
+        bin_file_id: Option<FileId>,
     ) -> io::Result<()> {
         let result = serde_json::to_value(status).map_err(io::Error::other)?;
         let mut record = json!({
@@ -193,6 +202,9 @@ impl Journal {
         });
         if let Some(missing) = bin_settings_missing {
             record["binSettingsMissing"] = json!(missing);
+        }
+        if let Some(id) = bin_file_id {
+            record["binFileId"] = json!(file_id_text(id));
         }
         self.append(&record)
     }
@@ -220,8 +232,16 @@ impl Journal {
         Ok(true)
     }
 
-    pub fn log_path(&self) -> PathBuf {
-        self.dir.join(LOG_FILE)
+    /// 시험용: 쓰기 실패 뒤 상태를 만든다.
+    #[cfg(test)]
+    pub(crate) fn poison_for_test(&mut self) {
+        self.poisoned = true;
+    }
+
+    /// 시험용: `writes`번 더 쓴 뒤 실패시킨다.
+    #[cfg(test)]
+    pub(crate) fn fail_after_for_test(&mut self, writes: u32) {
+        self.fail_after = Some(writes);
     }
 
     /// 마지막 줄이 줄바꿈으로 끝나지 않으면 마지막 줄바꿈 뒤를 잘라 낸다. 잘라 낸 바이트 수를 돌려준다.
@@ -268,6 +288,14 @@ impl Journal {
                 "삭제 기록 쓰기가 앞서 실패해 이번에는 더 쓰지 않는다",
             ));
         }
+        #[cfg(test)]
+        if let Some(left) = self.fail_after.as_mut() {
+            if *left == 0 {
+                self.poisoned = true;
+                return Err(io::Error::other("시험용 쓰기 실패"));
+            }
+            *left -= 1;
+        }
         let mut line = serde_json::to_vec(record).map_err(io::Error::other)?;
         line.push(b'\n');
         let result = (|| {
@@ -285,6 +313,9 @@ impl Journal {
 
     /// 현재 기록 핸들. 없으면 연다(없는 파일은 만든다).
     /// 다른 프로그램은 읽기만 할 수 있게 연다: 배치 도중 외부에서 고쳐 쓰는 것을 막는다.
+    ///
+    /// 기록 파일은 꼬리를 잘라 내기도 하므로, 링크를 따라가지 않고 열어 "링크가 하나뿐인 일반 파일"일 때만 쓴다.
+    /// 기록 이름이 다른 파일의 하드 링크나 심볼릭 링크라면 그 파일을 잘라 버릴 수 있기 때문이다.
     fn log_file(&mut self) -> io::Result<&mut File> {
         if self.log.is_none() {
             let file = OpenOptions::new()
@@ -293,7 +324,14 @@ impl Journal {
                 .create(true)
                 .truncate(false)
                 .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(self.dir.join(LOG_FILE))?;
+            if !imp::is_single_plain_file(&file)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "삭제 기록이 링크가 하나뿐인 일반 파일이 아니다",
+                ));
+            }
             self.log = Some(file);
         }
         Ok(self.log.as_mut().expect("방금 채움"))
@@ -409,7 +447,25 @@ fn file_id_text(id: FileId) -> String {
 }
 
 mod imp {
+    use std::fs::File;
     use std::io;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        GetFileInformationByHandle,
+    };
+
+    /// 폴더·재분석 지점이 아니고 하드 링크가 하나뿐인 파일인지.
+    pub fn is_single_plain_file(file: &File) -> io::Result<bool> {
+        // SAFETY: 구조체는 0으로 채운 값이 유효하고, 핸들은 `file`이 살아 있는 동안 유효하다.
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let special = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+        Ok(info.dwFileAttributes & special == 0 && info.nNumberOfLinks == 1)
+    }
+
     use windows_sys::Win32::Security::Cryptography::{
         BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
     };
@@ -555,6 +611,7 @@ not json
                     bin_path: PathBuf::from(r"C:\$Recycle.Bin\S-1\$R1.txt"),
                 },
                 Some(false),
+                Some(facts().id),
             )
             .unwrap();
             j.intent(&job, 1, path, &facts()).unwrap();
@@ -564,6 +621,7 @@ not json
                 &Status::Failed {
                     reason: FailReason::InUse,
                 },
+                None,
                 None,
             )
             .unwrap();
@@ -579,6 +637,10 @@ not json
         );
         assert_eq!(records[1]["result"]["status"], "recycled");
         assert_eq!(records[1]["binSettingsMissing"], false);
+        assert_eq!(
+            records[1]["binFileId"],
+            "0000000000001234-07070707070707070707070707070707"
+        );
         assert!(records[3].get("binSettingsMissing").is_none());
 
         let (_j, report) = Journal::open(&dir).unwrap();
@@ -714,7 +776,8 @@ not json
 
         j.intent(&job, 0, Path::new(r"C:\a.txt"), &facts()).unwrap();
         assert!(!j.rotate_if_over(0).unwrap(), "끝나지 않은 intent가 있음");
-        j.outcome(&job, 0, &Status::NotAttempted, None).unwrap();
+        j.outcome(&job, 0, &Status::NotAttempted, None, None)
+            .unwrap();
         assert!(!j.rotate_if_over(u64::MAX).unwrap(), "크기가 기준 이하");
 
         assert!(j.rotate_if_over(0).unwrap());
@@ -734,7 +797,8 @@ not json
         let job = JobId::new().unwrap();
         let (mut j, _) = Journal::open(&dir).unwrap();
         j.intent(&job, 0, Path::new(r"C:\a.txt"), &facts()).unwrap();
-        j.outcome(&job, 0, &Status::NotAttempted, None).unwrap();
+        j.outcome(&job, 0, &Status::NotAttempted, None, None)
+            .unwrap();
         // 덮어쓸 회전본에 끝나지 않은 intent가 있는 상황(예: recovered 쓰기 실패)을 흉내 낸다.
         fs::write(
             dir.join(ROTATED_FILE),
@@ -759,6 +823,18 @@ not json
     }
 
     #[test]
+    fn refuses_a_log_that_is_a_hard_link_to_another_file() {
+        let dir = temp_dir("hardlink");
+        let other = dir.join("사용자 파일.txt");
+        fs::write(&other, "끝에 줄바꿈 없음").unwrap();
+        fs::hard_link(&other, dir.join(LOG_FILE)).unwrap();
+        // 꼬리를 자르기 전에 거절해야 한다(다른 파일이 잘리면 안 된다).
+        assert!(matches!(Journal::open(&dir), Err(OpenError::Io { .. })));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "끝에 줄바꿈 없음");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn poisoned_journal_refuses_more_writes() {
         let dir = temp_dir("poison");
         let (mut j, _) = Journal::open(&dir).unwrap();
@@ -771,6 +847,7 @@ not json
                     reason: CheckReason::ResultUnknown,
                     bin_path: None,
                 },
+                None,
                 None,
             )
             .unwrap_err();

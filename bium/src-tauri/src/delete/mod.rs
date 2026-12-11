@@ -5,10 +5,8 @@
 //! - 2단계: 동기화 폴더(3.4), 파일 자체 조건(3.5), 상위 폴더 링크(3.1), 스냅샷·재확인(5.1, 5.2),
 //!   한 항목의 판정 순서(`check`), 휴지통 이동 결과 판정(5.3, `outcome`).
 //! - 3단계: 삭제 기록(6장, `journal`). 앱 로컬 데이터 폴더의 기록 파일만 쓴다.
-//!
-//! 여기까지는 사용자 파일을 바꾸지 않는다. 휴지통 이동 호출과 앱 명령 연결은 다음 단계에서 들어온다.
-// 다음 단계에서 명령에 연결할 때까지 앱 코드에서는 아직 쓰지 않는다(테스트에서만 쓴다).
-#![allow(dead_code)]
+//! - 4단계: 휴지통 이동 실행(`recycle`). 사용자 파일을 옮기는 곳은 `recycle::execute` 하나뿐이다.
+//!   준비·실행 흐름, 작업 슬롯, 트리 반영은 `scan::service`의 `delete_ops`에 있다.
 
 pub mod bin_settings;
 pub mod check;
@@ -17,6 +15,7 @@ pub mod journal;
 pub mod outcome;
 pub mod path;
 pub mod policy;
+pub mod recycle;
 pub mod snapshot;
 pub mod sync;
 pub mod volume;
@@ -77,6 +76,8 @@ pub enum BlockReason {
     SystemFile,
     /// 파일을 열 수 없어 확인하지 못했다(권한, 다른 프로그램이 사용 중 등).
     CannotOpen,
+    /// 앞선 삭제에서 결과를 확인할 수 없었던 파일이다. 다시 스캔할 때까지 다시 시도하지 않는다.
+    PendingCheck,
 }
 
 /// 어떤 보호 규칙에 걸렸는지(설계 3.2).
@@ -120,35 +121,100 @@ mod tests {
             "FILE_FLAG_DELETE_ON_CLOSE",
             "FileDispositionInfo",
         ];
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/delete");
-        let mut checked = 0;
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_none_or(|e| e != "rs") {
-                continue;
+        // 삭제 모듈뿐 아니라 앱 전체 제품 코드를 본다(명령·서비스에서 우회하는 호출도 잡는다).
+        let (found, files) = scan_product_code(&FORBIDDEN);
+        assert!(files >= 30, "검사한 파일 {files}개");
+        assert!(found.is_empty(), "영구 삭제 API: {found:?}");
+    }
+
+    /// `src` 아래 모든 `.rs`의 제품 코드에서 `words`가 나오는 곳(파일, 단어)과 검사한 파일 수.
+    fn scan_product_code(
+        words: &[&'static str],
+    ) -> (Vec<(std::path::PathBuf, &'static str)>, usize) {
+        fn walk(
+            dir: &std::path::Path,
+            words: &[&'static str],
+            found: &mut Vec<(std::path::PathBuf, &'static str)>,
+            files: &mut usize,
+        ) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, words, found, files);
+                    continue;
+                }
+                // 시험 전용 파일(`tests.rs`, `tests/`)은 제품 코드가 아니다.
+                if path.extension().is_none_or(|e| e != "rs")
+                    || path.file_name().unwrap() == "tests.rs"
+                {
+                    continue;
+                }
+                *files += 1;
+                let product = product_code(&std::fs::read_to_string(&path).unwrap());
+                let code: Vec<&str> = product
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .collect();
+                for &word in words {
+                    if code.iter().any(|line| line.contains(word)) {
+                        found.push((path.clone(), word));
+                    }
+                }
             }
-            let source = std::fs::read_to_string(&path).unwrap();
-            // 첫 테스트 모듈 앞까지가 제품 코드다.
-            let product = source
-                .find("#[cfg(test)]")
-                .into_iter()
-                .chain(source.find("#[cfg(all(test"))
-                .min()
-                .map_or(source.as_str(), |end| &source[..end]);
-            // 설명 주석(`//`로 시작하는 줄)은 빼고 본다.
-            let code: Vec<&str> = product
-                .lines()
-                .filter(|line| !line.trim_start().starts_with("//"))
-                .collect();
-            for word in FORBIDDEN {
-                assert!(
-                    !code.iter().any(|line| line.contains(word)),
-                    "{}: {word}",
-                    path.display()
-                );
-            }
-            checked += 1;
         }
-        assert!(checked >= 10, "검사한 파일 {checked}개");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut found, mut files) = (Vec::new(), 0);
+        walk(&src, words, &mut found, &mut files);
+        (found, files)
+    }
+
+    /// 첫 테스트 모듈(`#[cfg(test)]` 다음 줄이 `mod`) 앞까지가 제품 코드다.
+    /// 함수 하나에 붙은 `#[cfg(test)]`에서 끊으면 그 뒤 제품 코드를 검사하지 못하므로 모듈만 경계로 본다.
+    /// CRLF로 체크아웃해도 같은 결과가 나오게 줄바꿈을 먼저 맞춘다.
+    fn product_code(source: &str) -> String {
+        let source = source.replace("\r\n", "\n");
+        let end = ["#[cfg(test)]\nmod ", "#[cfg(all(test, windows))]\nmod "]
+            .iter()
+            .filter_map(|marker| source.find(marker))
+            .min()
+            .unwrap_or(source.len());
+        source[..end].to_string()
+    }
+
+    /// 휴지통 API는 `recycle.rs` 한 곳에서만 부른다(F-DEL-4). 앱 전체 제품 코드를 훑는다.
+    #[test]
+    fn recycle_api_is_called_only_from_the_recycle_module() {
+        const SHELL_ONLY: [&str; 4] = [
+            "RecycleItem",
+            "ITransferSource",
+            "SHCreateItemFromParsingName",
+            "FOLDERID_RecycleBinFolder",
+        ];
+        let (found, files) = scan_product_code(&SHELL_ONLY);
+        assert!(files >= 30, "검사한 파일 {files}개");
+        for (path, word) in &found {
+            assert_eq!(
+                path.file_name().unwrap(),
+                "recycle.rs",
+                "{word}가 {}에 있다",
+                path.display()
+            );
+        }
+        assert!(
+            found.iter().any(|(_, w)| *w == "RecycleItem"),
+            "검사가 실제로 찾는지"
+        );
+    }
+
+    #[test]
+    fn product_code_boundary_works_with_crlf() {
+        let lf = "fn a() {}\n#[cfg(test)]\nfn helper() {}\nfn b() {}\n#[cfg(test)]\nmod tests {\n    remove_file\n}\n";
+        let crlf = lf.replace('\n', "\r\n");
+        assert_eq!(product_code(&crlf), product_code(lf));
+        assert!(
+            product_code(lf).contains("fn b()"),
+            "함수에 붙은 cfg(test)에서 끊지 않는다"
+        );
+        assert!(!product_code(lf).contains("remove_file"));
     }
 }

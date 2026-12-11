@@ -93,7 +93,12 @@ pub fn candidates(tree: &ScanTree, min_size: MinSize, dirs: &SystemDirs) -> Cand
     let mut special_files = 0u64;
     let mut by_size: HashMap<u64, Vec<NodeId>> = HashMap::new();
     for (index, node) in tree.nodes.iter().enumerate() {
-        if node.kind != NodeKind::File || node.size < min || is_cloud_not_local(node.attributes) {
+        // 휴지통으로 보내 결과에서 뺀 파일은 후보가 아니다.
+        if !tree.is_live(index as NodeId)
+            || node.kind != NodeKind::File
+            || node.size < min
+            || is_cloud_not_local(node.attributes)
+        {
             continue;
         }
         if node.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {

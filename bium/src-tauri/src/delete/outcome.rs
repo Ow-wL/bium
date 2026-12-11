@@ -14,10 +14,17 @@ use std::path::{Path, PathBuf};
 
 /// 항목 하나의 최종 상태.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "status", rename_all = "camelCase")]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Status {
     /// 휴지통으로 옮겼고, 휴지통 안 위치와 파일 ID를 확인했다.
-    Recycled { bin_path: PathBuf },
+    Recycled {
+        #[serde(serialize_with = "lossy_path")]
+        bin_path: PathBuf,
+    },
     /// 호출하지 않았다: 보호·조건에 걸림.
     Blocked { reason: BlockReason },
     /// 호출하지 않았다: 확인 창 뒤에 파일이 바뀜.
@@ -27,10 +34,27 @@ pub enum Status {
     /// 결과를 확인할 수 없다. 배치를 멈춘다.
     NeedsCheck {
         reason: CheckReason,
+        #[serde(serialize_with = "lossy_optional_path")]
         bin_path: Option<PathBuf>,
     },
     /// 앞 항목에서 멈추거나 취소해 시도하지 않았다.
     NotAttempted,
+}
+
+/// 경로를 표시용 문자열로 적는다. 짝이 맞지 않는 UTF-16이 있어도 실패하지 않는다(그 글자만 대체 문자).
+/// 기본 직렬화는 이런 경로에서 실패해, 화면 이벤트와 기록이 통째로 빠진다.
+fn lossy_path<S: serde::Serializer>(path: &Path, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&path.to_string_lossy())
+}
+
+fn lossy_optional_path<S: serde::Serializer>(
+    path: &Option<PathBuf>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    match path {
+        Some(path) => lossy_path(path, s),
+        None => s.serialize_none(),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

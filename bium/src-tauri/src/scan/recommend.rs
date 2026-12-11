@@ -110,7 +110,9 @@ pub struct RecList {
 /// 추천 목록에 넣을 수 있는 파일인지. 링크와 클라우드 전용(데이터가 이 PC에 없거나 일부만 있음) 파일은 뺀다.
 fn eligible(tree: &ScanTree, id: usize) -> bool {
     let node = &tree.nodes[id];
-    node.kind == NodeKind::File && !is_cloud_not_local(node.attributes)
+    tree.is_live(id as NodeId)
+        && node.kind == NodeKind::File
+        && !is_cloud_not_local(node.attributes)
 }
 
 /// 크기 상위 `limit`개(F-REC-1).

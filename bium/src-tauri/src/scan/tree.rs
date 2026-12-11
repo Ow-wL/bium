@@ -4,6 +4,7 @@
 //! 각 노드는 부모의 위치(인덱스)만 기억한다. 이 인덱스가 화면과 주고받는 항목 ID다.
 //! 노드는 부모를 먼저 넣고 자식을 나중에 넣으므로, 자식의 ID는 항상 부모보다 크다.
 
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -78,6 +79,11 @@ pub struct ScanTree {
     /// 스캔이 끝난 뒤 `build_child_index`가 채운다. 그 전에는 비어 있다.
     pub(super) child_offsets: Vec<u32>,
     pub(super) child_ids: Vec<NodeId>,
+    /// 휴지통으로 보내 결과에서 뺀 파일(v0.5). 노드 ID는 다시 쓰지 않고 "없음"으로만 다룬다.
+    pub(super) removed: HashSet<NodeId>,
+    /// 뺀 파일이 하나라도 있으면: 부모별 "살아 있는 자식 구간"의 끝(절대 위치). 구간 안에서 뺀 자식은 뒤쪽으로
+    /// 옮기고 이 값을 줄인다. 비어 있으면 모든 자식이 살아 있다(처음 뺄 때 만든다).
+    pub(super) child_live_end: Vec<u32>,
 }
 
 impl ScanTree {
@@ -85,8 +91,70 @@ impl ScanTree {
         &self.nodes[ROOT_ID as usize]
     }
 
+    /// ID로 노드를 찾는다. 휴지통으로 보내 뺀 노드는 `None`이다(설계 7.2: ID 직접 조회도 "없음").
     pub fn node(&self, id: NodeId) -> Option<&Node> {
+        if self.removed.contains(&id) {
+            return None;
+        }
         self.nodes.get(id as usize)
+    }
+
+    /// 결과에 남아 있는 노드인지. 노드 배열을 직접 훑는 곳(추천, 중복 후보)은 이것으로 거른다.
+    pub fn is_live(&self, id: NodeId) -> bool {
+        (id as usize) < self.nodes.len() && !self.removed.contains(&id)
+    }
+
+    /// 휴지통으로 보낸 파일들을 결과에서 뺀다(설계 7.2). 파일만 받고, 이미 뺐거나 파일이 아니면 건너뛴다.
+    /// 조상들의 크기·파일 수에서 트리에 기록돼 있던 그 파일의 값을 한 번만 빼고, 값이 바뀐 노드가 든
+    /// 부모 구간의 살아 있는 부분을 다시 정렬한다. 실제로 뺀 수를 돌려준다.
+    pub fn exclude_files(&mut self, ids: &[NodeId]) -> usize {
+        if self.child_live_end.is_empty() {
+            self.child_live_end = self.child_offsets.get(1..).unwrap_or_default().to_vec();
+        }
+        let mut resort: BTreeSet<NodeId> = BTreeSet::new();
+        let mut count = 0;
+        for &id in ids {
+            let Some(node) = self.node(id) else { continue };
+            let (NodeKind::File, Some(parent)) = (node.kind, node.parent) else {
+                continue;
+            };
+            let (size, files) = (node.size, node.file_count);
+            let p = parent as usize;
+            let (Some(&start), Some(&end)) =
+                (self.child_offsets.get(p), self.child_live_end.get(p))
+            else {
+                continue;
+            };
+            let (start, end) = (start as usize, end as usize);
+            let Some(pos) = self.child_ids[start..end].iter().position(|&c| c == id) else {
+                continue;
+            };
+            // 살아 있는 구간의 마지막 칸과 바꾸고 구간을 하나 줄인다. 순서는 아래에서 다시 맞춘다.
+            self.child_ids.swap(start + pos, end - 1);
+            self.child_live_end[p] -= 1;
+            self.removed.insert(id);
+            count += 1;
+            resort.insert(parent);
+            let mut ancestor = Some(parent);
+            while let Some(a) = ancestor {
+                let node = &mut self.nodes[a as usize];
+                node.size = node.size.saturating_sub(size);
+                node.file_count = node.file_count.saturating_sub(files);
+                ancestor = node.parent;
+                if let Some(up) = ancestor {
+                    resort.insert(up);
+                }
+            }
+        }
+        // 구성원은 그대로라 제자리 정렬이면 된다.
+        let mut ids_buf = std::mem::take(&mut self.child_ids);
+        for parent in resort {
+            let p = parent as usize;
+            let range = self.child_offsets[p] as usize..self.child_live_end[p] as usize;
+            ids_buf[range].sort_unstable_by(|&a, &b| self.child_order(a, b));
+        }
+        self.child_ids = ids_buf;
+        count
     }
 
     /// 건너뛴 항목이 있거나 취소된 결과는 "부분 결과"다(F-SCAN-5).
@@ -114,9 +182,15 @@ impl ScanTree {
 
     /// `parent`의 바로 아래 항목들. 크기가 큰 순서이고, 크기가 같으면 이름순, 그다음 ID순이다(F-SCAN-3).
     /// 색인에서 잘라 주므로 호출할 때마다 정렬하지 않는다. 없는 ID나 자식이 없으면 빈 조각.
+    /// 휴지통으로 보내 뺀 자식은 들어 있지 않다.
     pub fn children(&self, parent: NodeId) -> &[NodeId] {
         let p = parent as usize;
-        match (self.child_offsets.get(p), self.child_offsets.get(p + 1)) {
+        let end = if self.child_live_end.is_empty() {
+            self.child_offsets.get(p + 1)
+        } else {
+            self.child_live_end.get(p)
+        };
+        match (self.child_offsets.get(p), end) {
             (Some(&start), Some(&end)) => &self.child_ids[start as usize..end as usize],
             _ => &[],
         }

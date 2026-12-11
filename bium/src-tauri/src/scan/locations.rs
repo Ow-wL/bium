@@ -122,7 +122,16 @@ pub struct LocationReport {
 /// 측정 결과와 함께 서비스에 남겨 두는 것: 임시 파일 목록의 실제 경로(탐색기에서 보기용).
 pub struct Measured {
     pub report: LocationReport,
-    pub temp_paths: Vec<PathBuf>,
+    /// `report.temp_files`와 같은 순서의 실제 경로와 측정 때 값. 화면에는 보내지 않는다.
+    pub temp_entries: Vec<TempEntry>,
+}
+
+/// 임시 폴더 큰 파일 하나의 실제 경로와 측정 때 값(v0.5: 삭제 준비 때 지금 상태와 비교한다).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TempEntry {
+    pub path: PathBuf,
+    pub size: u64,
+    pub modified: Option<std::time::SystemTime>,
 }
 
 /// 위치 측정에 쓰는 OS 정보. 테스트에서는 임시 폴더로 바꿔 끼운다.
@@ -169,7 +178,13 @@ impl Environment {
 /// 네 위치를 차례로 측정한다. `cancel`이 켜지면 남은 위치는 `Cancelled`로 둔다.
 pub fn measure(env: &Environment, measure_id: u64, cancel: &AtomicBool) -> Measured {
     let mut locations = Vec::with_capacity(LocationKind::ALL.len());
-    let mut temp_candidates: Vec<(LocationKind, RecFile, PathBuf)> = Vec::new();
+    #[allow(clippy::type_complexity)]
+    let mut temp_candidates: Vec<(
+        LocationKind,
+        RecFile,
+        PathBuf,
+        Option<std::time::SystemTime>,
+    )> = Vec::new();
     let user_temp = env.folder(LocationKind::UserTemp);
 
     for kind in LocationKind::ALL {
@@ -218,8 +233,11 @@ pub fn measure(env: &Environment, measure_id: u64, cancel: &AtomicBool) -> Measu
                 if kind.is_temp() {
                     let list = recommend::large_files(&tree, 0, TEMP_FILES_LIMIT, &env.dirs);
                     for file in list.items {
-                        if let Some(path) = tree.path_of(file.id) {
-                            temp_candidates.push((kind, file, path));
+                        if let (Some(path), Some(node)) =
+                            (tree.path_of(file.id), tree.node(file.id))
+                        {
+                            let modified = node.modified;
+                            temp_candidates.push((kind, file, path, modified));
                         }
                     }
                 }
@@ -235,8 +253,13 @@ pub fn measure(env: &Environment, measure_id: u64, cancel: &AtomicBool) -> Measu
     temp_candidates.sort_by(|a, b| b.1.size.cmp(&a.1.size).then_with(|| a.2.cmp(&b.2)));
     temp_candidates.truncate(TEMP_FILES_LIMIT as usize);
     let mut temp_files = Vec::with_capacity(temp_candidates.len());
-    let mut temp_paths = Vec::with_capacity(temp_candidates.len());
-    for (index, (location, file, path)) in temp_candidates.into_iter().enumerate() {
+    let mut temp_entries = Vec::with_capacity(temp_candidates.len());
+    for (index, (location, file, path, modified)) in temp_candidates.into_iter().enumerate() {
+        temp_entries.push(TempEntry {
+            path,
+            size: file.size,
+            modified,
+        });
         // 트리의 ID는 측정이 끝나면 의미가 없으므로 보내지 않는다. 화면은 index로 가리킨다.
         temp_files.push(TempFile {
             index: index as u32,
@@ -248,7 +271,6 @@ pub fn measure(env: &Environment, measure_id: u64, cancel: &AtomicBool) -> Measu
             category: file.category,
             caution: file.caution,
         });
-        temp_paths.push(path);
     }
 
     Measured {
@@ -258,7 +280,7 @@ pub fn measure(env: &Environment, measure_id: u64, cancel: &AtomicBool) -> Measu
             locations,
             temp_files,
         },
-        temp_paths,
+        temp_entries,
     }
 }
 
@@ -476,9 +498,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0, 1, 2]
         );
-        assert_eq!(measured.temp_paths.len(), 3);
-        assert!(measured.temp_paths[0].ends_with("big.tmp"));
-        assert_eq!(check_plain_file(&measured.temp_paths[0]), Ok(()));
+        assert_eq!(measured.temp_entries.len(), 3);
+        assert!(measured.temp_entries[0].path.ends_with("big.tmp"));
+        assert_eq!(
+            measured.temp_entries[0].size,
+            measured.report.temp_files[0].size
+        );
+        assert!(measured.temp_entries[0].modified.is_some());
+        assert_eq!(check_plain_file(&measured.temp_entries[0].path), Ok(()));
     }
 
     #[test]

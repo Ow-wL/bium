@@ -129,6 +129,8 @@ fn scan_with_workers(
         cancelled: false,
         child_offsets: Vec::new(),
         child_ids: Vec::new(),
+        removed: Default::default(),
+        child_live_end: Vec::new(),
     };
 
     let mut scanner = Scanner::new(tree, cancel, on_progress);

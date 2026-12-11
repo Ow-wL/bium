@@ -72,6 +72,11 @@ pub fn run() {
             commands::cancel_duplicates,
             commands::get_duplicate_groups,
             commands::get_duplicate_files,
+            commands::delete_prepare,
+            commands::delete_execute,
+            commands::delete_cancel,
+            commands::get_delete_log_status,
+            commands::open_delete_log,
             commands::get_settings,
             commands::set_settings,
         ])

@@ -4,7 +4,7 @@
 //! 실행 직전에 같은 값을 다시 읽어 하나라도 다르면 옮기지 않는다.
 
 use super::BlockReason;
-use super::fileinfo::{self, FileFacts, FileId, OpenError};
+use super::fileinfo::{self, FileFacts, OpenError};
 use super::path;
 use super::policy::RealDir;
 use std::path::{Path, PathBuf};
@@ -215,16 +215,10 @@ pub fn judge_ancestors(seen: &[Ancestor]) -> Result<(), BlockReason> {
     Ok(())
 }
 
-/// 스냅샷의 파일 ID.
-impl Snapshot {
-    pub fn id(&self) -> FileId {
-        self.facts.id
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::delete::fileinfo::FileId;
 
     fn facts() -> FileFacts {
         FileFacts {

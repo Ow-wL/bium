@@ -165,7 +165,8 @@ pub fn real_dir(path: &Path) -> RealDir {
     super::fileinfo::real_dir(path)
 }
 
-/// `real_dir`에서 실제 경로만 꺼낸다.
+/// `real_dir`에서 실제 경로만 꺼낸다(시험에서 임시 폴더의 실제 경로를 얻을 때 쓴다).
+#[cfg(test)]
 pub fn real_path(path: &Path) -> Option<PathBuf> {
     match real_dir(path) {
         RealDir::Found(real) => Some(real),

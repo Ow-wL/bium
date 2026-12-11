@@ -50,6 +50,15 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# 휴지통 이동(v0.5)의 Shell COM 호출(`ITransferSource::RecycleItem`)에만 쓴다. Tauri(WebView2)가 이미 같은 버전에
+# 의존하고 있어 새로 내려받는 크레이트는 없다. `windows-sys`에는 COM 인터페이스가 없어서 이것을 쓴다.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+
 # 앱 안 자동 업데이트(v0.1.2). 데스크톱에서만 동작하는 플러그인이라 공식 문서대로 데스크톱 대상에만 넣는다.
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-updater = "2.14.1"
