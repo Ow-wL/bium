@@ -383,6 +383,26 @@ fn vm_environment_report() {
     let w = work("environment");
     let ver = Command::new("cmd").args(["/c", "ver"]).output().unwrap();
     eprintln!("Windows: {}", String::from_utf8_lossy(&ver.stdout).trim());
+    // 클라우드 파일 필터 드라이버(동기화 폴더 조회가 기대는 것)의 상태.
+    for args in [
+        &["query", "cldflt"][..],
+        &["qc", "cldflt"],
+        &["query", "CloudFilesFilter"],
+    ] {
+        let out = Command::new("sc").args(args).output().unwrap();
+        eprintln!(
+            "sc {args:?}:\n{}",
+            String::from_utf8_lossy(&out.stdout).trim()
+        );
+    }
+    for args in [&["filters"][..], &["instances", "-f", "CldFlt"]] {
+        let out = Command::new("fltmc").args(args).output().unwrap();
+        eprintln!(
+            "fltmc {args:?}:\n{}{}",
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
     let (path, _) = text_file(&w.dir, "probe.txt");
     eprintln!(
         "동기화 폴더 조회(CfGetSyncRootInfoByPath): {:?}",
