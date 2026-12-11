@@ -4,7 +4,7 @@ PC 저장 공간을 빠르게 파악하고, 안전하게 비우는 Windows 디�
 
 A Windows disk cleaner that shows what fills your PC and frees space safely. (English summary at the bottom.)
 
-> 지금은 **v0.3**(읽기 전용)입니다. 폴더를 스캔해 용량을 보여주고 정리할 만한 파일을 찾아 주지만, 파일을 지우는 기능은 아직 없습니다.
+> 지금은 **v0.5**입니다. 폴더를 스캔해 용량을 보여주고, 정리할 만한 파일과 중복 파일을 찾고, 고른 파일을 **휴지통으로** 보냅니다(영구 삭제는 하지 않습니다). 폴더 삭제와 프로그램 제거는 아직 없습니다.
 
 ![C:\Program Files를 스캔한 결과 화면: 위에는 파일 종류별 색으로 칠한 트리맵, 아래에는 크기순 폴더 목록](docs/images/scan-result.png)
 
@@ -26,9 +26,37 @@ A Windows disk cleaner that shows what fills your PC and frees space safely. (En
   - 추천은 목록일 뿐입니다. 아무것도 자동으로 고르거나 지우지 않고, **탐색기에서 위치 보기**로 직접 확인하게 합니다.
 - 새 버전이 나오면 앱이 알려 주고, **지금 업데이트**를 누르면 받아서 설치한 뒤 다시 열립니다(v0.1.2부터). 아래 "업데이트와 네트워크"를 참고하세요.
 
+- 결과 화면의 **중복 파일** 탭에서 내용이 완전히 같은 파일을 찾습니다(v0.4). 크기 → 앞부분 해시 → 전체 해시(blake3) 순으로 좁히고, 낭비되는 용량이 큰 묶음부터 보여 줍니다. 최소 크기(기본 1 MB)를 고를 수 있고, 하드 링크는 중복으로 세지 않습니다.
+- 고른 파일을 **휴지통으로 보냅니다**(v0.5). 아래 "휴지통으로 보내기"를 참고하세요.
+
 ![정리 추천 탭: 위에는 임시 폴더·다운로드·휴지통 용량 카드, 아래에는 C:\Program Files에서 가장 큰 파일 목록과 주의 표시](docs/images/recommend.png)
 
-앞으로의 계획(중복 파일, 휴지통 삭제, 프로그램 제거와 잔여물 정리)은 [docs/SPEC.md](docs/SPEC.md) 3장에 있습니다.
+앞으로의 계획(중복 파일 정리, 폴더 삭제, 프로그램 제거와 잔여물 정리)은 [docs/SPEC.md](docs/SPEC.md) 3장에 있습니다.
+
+## 휴지통으로 보내기 (v0.5)
+
+- 용량 지도 목록의 파일 행과 정리 추천의 세 목록에서 파일을 체크하고 **휴지통으로 보내기**를 누릅니다. 아무것도 미리 체크되어 있지 않고, 전체 선택도 없습니다.
+- 확인 창에서 옮길 파일 목록(경로·크기·수정 시각)과 합계를 보여 주고, 확인을 받은 뒤에만 옮깁니다. 진행 중에는 남은 항목을 취소할 수 있고, 끝나면 항목별 결과(옮김, 실패와 이유, 확인 필요)를 보여 줍니다. 옮긴 파일은 다시 스캔하지 않아도 목록과 용량에서 빠집니다.
+- **휴지통 이동만** 씁니다. 휴지통으로 보낼 수 없으면 그 파일은 그대로 두고 실패로 알립니다. 영구 삭제로 바꾸지 않습니다.
+- **지울 수 없는 것**(체크 상자가 꺼지고 이유가 보입니다):
+  - 폴더와 링크(v0.5는 개별 파일만)
+  - Windows, Program Files, ProgramData, 다른 사용자의 프로필, 사용자별 프로그램 설치 위치, 휴지통·System Volume Information·부팅·복구 위치, 이 앱의 폴더 안의 파일
+  - 동기화 폴더(OneDrive 등) 안의 파일, 이 PC에 내려받지 않은 클라우드 파일, 동기화 폴더인지 확인할 수 없는 파일
+  - 로컬 고정 NTFS 드라이브가 아닌 곳(네트워크, USB 같은 이동식, 가상 드라이브, `subst`로 만든 드라이브)
+  - 시스템 속성 파일, 하드 링크가 여러 개인 파일, 경로가 260자 이상이거나 경로 중간에 링크·정션이 있는 파일
+  - 휴지통 설정상 휴지통을 거치지 않고 바로 지워질 파일(휴지통을 끈 드라이브, 휴지통 최대 크기보다 큰 파일, 관련 정책이 켜진 경우)
+- 확인 창을 띄울 때 읽은 파일 상태(파일 ID, 크기, 수정 시각)와 옮기기 직전 상태가 다르면 옮기지 않습니다. 옮긴 뒤에는 휴지통에 들어간 파일이 승인한 파일과 같은지 다시 확인하고, 결과를 확인할 수 없거나 다른 파일이 옮겨졌으면 **확인 필요**로 알리고 남은 항목을 멈춥니다.
+- 되살리기: Windows 휴지통에서 **복원**하면 원래 위치로 돌아갑니다. 휴지통을 비우거나 휴지통이 가득 차 Windows가 오래된 항목을 지우면 되살릴 수 없습니다.
+- **삭제 기록**: 옮기기 전과 후에 항목마다 한 줄씩 `%LOCALAPPDATA%\io.github.ow-wl.bium\deletions.jsonl`에 남깁니다(이전 기록은 `deletions.1.jsonl` 하나). 앱이 옮기는 중에 꺼지면 다음 시작 때 결과를 모르는 항목을 알려 줍니다. 결과 창의 **삭제 기록 열기**로 찾을 수 있습니다. 앱을 제거할 때 "애플리케이션 데이터 삭제하기"를 켜 두면 함께 지워집니다.
+
+### 남는 위험
+
+여러 겹으로 막지만, 다음은 완전히 막지 못합니다.
+
+1. 옮기기 직전 확인과 실제 이동 사이의 아주 짧은 순간에 다른 프로그램이 파일을 바꿔치기하면 다른 파일이 휴지통으로 갈 수 있습니다. 옮긴 뒤 대조로 잡아 **확인 필요**로 알리고 그 자리에서 멈춥니다(지워지지 않고 휴지통에 있습니다).
+2. Windows의 휴지통 API(`ITransferSource::RecycleItem`)가 "휴지통으로 못 보내면 원본을 둔다"는 것은 실험으로 확인한 동작이며 문서로 약속된 것이 아닙니다. 알려진 경우는 미리 막고, 릴리즈마다 일회용 VM에서 실제 휴지통으로 시험하며, 예상 밖 결과는 첫 항목에서 멈춥니다. 그래도 Windows 업데이트로 동작이 바뀌면 멈추기 전 한 항목을 잃을 수 있습니다.
+3. 스캔 뒤 크기와 수정 시각까지 같은 다른 파일로 바뀐 경우는 구분하지 못합니다.
+4. Windows에 등록하지 않는 동기화·백업 프로그램의 폴더는 알아내지 못합니다.
 
 ## 설치
 
@@ -78,16 +106,19 @@ Windows 설정 → 앱(또는 제어판의 프로그램 제거)에서 **Bium**�
 
 이 앱은 최종적으로 사용자의 파일을 지우는 도구가 되므로, 처음부터 다음 원칙을 지킵니다([docs/SPEC.md](docs/SPEC.md) 5장).
 
-- v0.1 ~ v0.4는 읽기 전용입니다. 삭제는 v0.5부터이며, 휴지통 이동만 사용합니다.
+- v0.1 ~ v0.4는 읽기 전용입니다. 삭제는 v0.5부터이며, 휴지통 이동만 사용합니다. 실패해도 영구 삭제로 넘어가지 않습니다.
   (이 원칙은 앱이 사용자의 파일을 정리하는 기능에 대한 것입니다. Bium 자신의 제거 프로그램이 위 "제거"에 적은 자기 폴더를 지우는 것은 별개입니다.)
 - 앱 전체를 관리자 권한으로 실행하지 않습니다.
 - 화면은 파일 경로가 아니라 항목 ID만 Rust 쪽에 넘깁니다.
+- 모든 삭제는 Rust의 단일 함수를 거치고, 그 함수가 보호 경로·드라이브·휴지통 설정·파일 상태를 다시 확인합니다.
 
 ## 기술 구성
 
 - [Tauri 2](https://tauri.app/) + Rust: 스캔, 집계, 조회, 설정 저장
 - Tauri updater 플러그인: 앱 안 자동 업데이트(서명 확인)
-- [windows-sys](https://github.com/microsoft/windows-rs): 드라이브 사용량, 다운로드·임시 폴더 위치(Known Folder API), 휴지통 크기 조회, 탐색기로 폴더 열기. 파일을 바꾸는 API는 쓰지 않는다
+- [windows-sys](https://github.com/microsoft/windows-rs): 드라이브 사용량, 다운로드·임시 폴더 위치(Known Folder API), 휴지통 크기 조회, 탐색기로 폴더 열기, 삭제 전 파일·볼륨·동기화 폴더 확인
+- [windows](https://github.com/microsoft/windows-rs): 휴지통 이동(Shell의 `ITransferSource::RecycleItem`)에만 쓴다. 영구 삭제 API는 쓰지 않는다
+- [blake3](https://github.com/BLAKE3-team/BLAKE3): 중복 파일의 내용 해시
 - React + TypeScript + Vite: 화면
 - [d3-hierarchy](https://github.com/d3/d3-hierarchy): 트리맵 배치(squarify). 그릴 항목은 Rust가 크기순으로 골라 보낸다(지금 폴더의 1% 이상, 두 단계까지)
 - react-i18next: 한국어·영어
@@ -108,7 +139,7 @@ npx tauri build --no-sign   # 설치 파일 빌드 (src-tauri/target/release/bun
 
 `--no-sign`은 자동 업데이트용 서명을 건너뜁니다. 서명은 릴리즈 워크플로가 저장소 Secrets의 개인 키로 합니다.
 
-테스트: `bium/src-tauri`에서 `cargo test`. 테스트는 임시 폴더만 만들고 읽습니다.
+테스트: `bium/src-tauri`에서 `cargo test`. 테스트는 임시 폴더만 만들고 읽으며, 실제 휴지통을 쓰지 않습니다(휴지통 호출은 가짜 단계로 시험). 실제 휴지통과 휴지통 설정을 쓰는 통합 테스트는 GitHub Actions 일회용 VM에서만 돕니다(`.github/workflows/delete-vm.yml`, 릴리즈 전 필수).
 
 ## 라이선스
 
@@ -120,7 +151,9 @@ npx tauri build --no-sign   # 설치 파일 빌드 (src-tauri/target/release/bun
 
 ## English summary
 
-Bium is a Windows disk cleaner built with Tauri 2, Rust, and React. **v0.3 is read-only**: it scans a drive or folder and shows a treemap colored by file type above a size-sorted folder list, with progress, cancellation, a list of unreadable folders, and Korean/English UI. Click a folder in the treemap or the list to open it, and use **Show in File Explorer** to reveal the selected item. The **Cleanup suggestions** tab (v0.3) shows how much space temp folders, Downloads, and the Recycle Bin take, and lists the largest files, files not modified for a long time, and large files in temp folders, with caution labels for system and program locations. Nothing is selected or deleted automatically. It does not follow symlinks or junctions and does not download cloud-only files.
+Bium is a Windows disk cleaner built with Tauri 2, Rust, and React. **v0.5 adds deletion, to the Recycle Bin only.** It scans a drive or folder and shows a treemap colored by file type above a size-sorted folder list, with progress, cancellation, a list of unreadable folders, and Korean/English UI. Click a folder in the treemap or the list to open it, and use **Show in File Explorer** to reveal the selected item. The **Cleanup suggestions** tab (v0.3) shows how much space temp folders, Downloads, and the Recycle Bin take, and lists the largest files, files not modified for a long time, and large files in temp folders, with caution labels for system and program locations. Nothing is selected or deleted automatically. It does not follow symlinks or junctions and does not download cloud-only files. The **Duplicate files** tab (v0.4) finds files with identical content (size, then a partial hash, then a full BLAKE3 hash), ignoring hard links.
+
+- Send to Recycle Bin (v0.5): check files in the folder list or the suggestion lists, review them in a confirmation dialog, and Bium moves them to the Recycle Bin with `ITransferSource::RecycleItem`. It never falls back to permanent deletion. Folders, links, system and program locations, sync folders (OneDrive etc.), non-local or removable drives, and files the Recycle Bin settings would delete permanently are blocked with a reason. Each file is rechecked right before the move and verified in the Recycle Bin afterwards; anything unexpected is reported as "needs check" and the batch stops. Every move is logged to `%LOCALAPPDATA%\io.github.ow-wl.bium\deletions.jsonl`. Remaining risks: a file swapped in the instant between the final check and the move can be recycled instead (detected and reported), and the API's keep-the-original-on-failure behavior is observed rather than documented (tested on a disposable VM before every release).
 
 - Install: download `Bium_<version>_x64-setup.exe` from Releases. It installs per user without admin rights. The installer is not code-signed, so SmartScreen may warn you: choose **More info** → **Run anyway**, or build from source.
 - Uninstall: Windows Settings → Apps → Bium. "Delete the application data" is pre-checked when you uninstall from Windows Settings or run `uninstall.exe`, so everything the app created is removed, and the data folder is deleted permanently, not moved to the Recycle Bin (uncheck it to keep your data). Uninstalls started from inside the installer, such as upgrades, keep app data by default.
