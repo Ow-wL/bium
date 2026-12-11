@@ -18,6 +18,13 @@ New-Item -ItemType Directory -Path $root | Out-Null
 # 이번 실행의 표식. 테스트는 이 값이 지금 실행과 같은지 확인한다(지난 실행의 폴더를 거절).
 Set-Content -LiteralPath (Join-Path $root 'run-id') -Value "$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" -NoNewline
 
+# 러너(Windows Server)는 클라우드 파일 필터(CldFlt)가 어느 볼륨에도 붙어 있지 않아, 동기화 폴더 조회가
+# 0x80070001로 실패하고 앱은 모든 파일을 "동기화 폴더인지 확인할 수 없음"으로 막는다(앱의 의도된 동작).
+# 사용자 PC처럼 필터를 C:에 붙인 뒤 시험한다(관리자 권한의 일회용 VM이라 가능). 앱 코드는 바꾸지 않는다.
+fltmc attach CldFlt C:
+if ($LASTEXITCODE -ne 0) { throw "CldFlt를 C:에 붙이지 못했다(종료 코드 $LASTEXITCODE)" }
+fltmc instances -f CldFlt
+
 $prefix = 'delete::recycle::vm_tests::'
 $order = @(
   # 환경 기록(아무것도 바꾸지 않음). 뒤 시나리오가 실패했을 때 원인을 가리는 자료.

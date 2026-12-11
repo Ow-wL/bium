@@ -389,6 +389,12 @@ mod tests {
             cf_state_from(0x8007_0002_u32 as i32),
             CfState::Failed(0x8007_0002_u32 as i32)
         );
+        // 클라우드 파일 필터가 그 볼륨에 붙어 있지 않을 때 나오는 코드(GitHub VM에서 관측). 문서가 "루트 밖"을
+        // 보장하지 않으므로 막는다(GPT 검토, 2026-12-12).
+        assert_eq!(
+            cf_state_from(0x8007_0001_u32 as i32),
+            CfState::Failed(0x8007_0001_u32 as i32)
+        );
         assert_eq!(
             cf_state_from(0x8007_0005_u32 as i32),
             CfState::Failed(0x8007_0005_u32 as i32)

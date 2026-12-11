@@ -375,8 +375,8 @@ fn assert_recycled(status: &Status, original: &Path, id: FileId) -> PathBuf {
 
 // ───────────────────────── 시나리오 ─────────────────────────
 
-/// 맨 먼저 돈다: VM 환경(Windows 버전, 동기화 폴더 조회 결과, 볼륨 판정, 휴지통 설정, 보호 규칙)을 로그에 남긴다.
-/// 다른 시나리오가 실패했을 때 원인을 가리는 자료다. 아무것도 바꾸지 않는다.
+/// 맨 먼저 돈다: VM 환경(Windows 버전, 클라우드 파일 필터, 동기화 폴더 조회 결과, 볼륨 판정, 휴지통 설정,
+/// 보호 규칙)을 로그에 남기고, 동기화 폴더 조회가 "루트 밖"이라고 답하는지 확인한다. 아무것도 바꾸지 않는다.
 #[test]
 #[ignore = "일회용 VM 전용(환경 기록)"]
 fn vm_environment_report() {
@@ -404,10 +404,12 @@ fn vm_environment_report() {
         );
     }
     let (path, _) = text_file(&w.dir, "probe.txt");
-    eprintln!(
-        "동기화 폴더 조회(CfGetSyncRootInfoByPath): {:?}",
-        crate::delete::sync::cf_state(&path)
-    );
+    let cf = crate::delete::sync::cf_state(&path);
+    if let crate::delete::sync::CfState::Failed(hr) = cf {
+        eprintln!("동기화 폴더 조회(CfGetSyncRootInfoByPath): 실패 {hr:#010x}");
+    } else {
+        eprintln!("동기화 폴더 조회(CfGetSyncRootInfoByPath): {cf:?}");
+    }
     eprintln!("볼륨 판정: {:?}", crate::delete::volume::check(&path));
     if let Ok(volume) = crate::delete::volume::check(&path) {
         eprintln!("휴지통 설정: {:?}", bin_settings::read(&volume.guid));
@@ -424,6 +426,13 @@ fn vm_environment_report() {
             check::Expect::Approved(&crate::delete::snapshot::take(&path).unwrap())
         )
         .map(|_| "통과"))
+    );
+    // 사용자 PC처럼 동기화 폴더 조회가 "루트 밖"이라고 답하는 환경이어야 뒤 시나리오가 뜻이 있다
+    // (스크립트가 클라우드 파일 필터를 C:에 붙인다). 아니면 여기서 멈춰 원인을 분명히 한다.
+    assert_eq!(
+        cf,
+        crate::delete::sync::CfState::NotUnder,
+        "동기화 폴더 조회가 정상 동작하는 환경이 아니다"
     );
 }
 
