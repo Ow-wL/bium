@@ -226,6 +226,8 @@ mod tests {
         );
 
         // 짧은 이름(8.3)으로 기록된 경로: 실제 경로와 달라 막힌다(이 볼륨에서 짧은 이름이 켜져 있을 때).
+        // 프로필 폴더 이름까지 짧은 이름이면(CI의 `C:\Users\RUNNER~1`) 경로 규칙이 먼저 "다른 사용자의
+        // 프로필"로 막는다. 어느 쪽이든 막히면 된다.
         let dir = real_path(temp.path())
             .unwrap()
             .join("long folder name for bium");
@@ -233,9 +235,16 @@ mod tests {
         let inner = dir.join("a.txt");
         fs::write(&inner, b"x").unwrap();
         if let Some(short) = short_name(&inner).filter(|s| s != &inner) {
-            assert_eq!(
-                assess(&ctx, &short, Expect::Scan(scan_of(&inner))),
-                Err(Verdict::Blocked(BlockReason::PathMismatch))
+            let result = assess(&ctx, &short, Expect::Scan(scan_of(&inner)));
+            assert!(
+                matches!(
+                    result,
+                    Err(Verdict::Blocked(
+                        BlockReason::PathMismatch
+                            | BlockReason::Protected(crate::delete::Protect::OtherUserProfile)
+                    ))
+                ),
+                "{result:?}"
             );
         }
         drop(temp);

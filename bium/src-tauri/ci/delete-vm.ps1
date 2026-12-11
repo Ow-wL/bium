@@ -25,6 +25,10 @@ fltmc attach CldFlt C:
 if ($LASTEXITCODE -ne 0) { throw "CldFlt를 C:에 붙이지 못했다(종료 코드 $LASTEXITCODE)" }
 fltmc instances -f CldFlt
 
+# 보통 테스트(실제 휴지통을 쓰지 않음)도 같은 러너 환경에서 먼저 확인한다. 릴리즈 작업도 같은 테스트를 돈다.
+cargo test --locked
+if ($LASTEXITCODE -ne 0) { throw '보통 테스트 실패' }
+
 $prefix = 'delete::recycle::vm_tests::'
 $order = @(
   # 환경 기록(아무것도 바꾸지 않음). 뒤 시나리오가 실패했을 때 원인을 가리는 자료.

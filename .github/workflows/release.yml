@@ -61,6 +61,15 @@ jobs:
         working-directory: bium
         run: npm ci
 
+      # 러너(Windows Server)는 클라우드 파일 필터(CldFlt)가 어느 볼륨에도 붙어 있지 않아 동기화 폴더 조회가
+      # 0x80070001로 실패하고, 앱은 그 파일을 "동기화 폴더인지 확인할 수 없음"으로 막는다(의도된 동작).
+      # 사용자 PC처럼 C:에 붙인 뒤 테스트한다. 일회용 러너라 관리자 권한으로 가능하다.
+      - name: Attach cloud files filter
+        shell: pwsh
+        run: |
+          fltmc attach CldFlt C:
+          if ($LASTEXITCODE -ne 0) { throw "CldFlt attach failed ($LASTEXITCODE)" }
+
       # 테스트를 통과해야 설치 파일을 만든다. 테스트는 임시 폴더만 읽는다.
       - name: Rust tests
         working-directory: bium/src-tauri
