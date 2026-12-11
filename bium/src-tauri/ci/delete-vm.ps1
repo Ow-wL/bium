@@ -20,6 +20,8 @@ Set-Content -LiteralPath (Join-Path $root 'run-id') -Value "$env:GITHUB_RUN_ID-$
 
 $prefix = 'delete::recycle::vm_tests::'
 $order = @(
+  # 환경 기록(아무것도 바꾸지 않음). 뒤 시나리오가 실패했을 때 원인을 가리는 자료.
+  'vm_environment_report',
   'vm_plain_file_is_recycled',
   'vm_one_of_three_in_use',
   'vm_alias_drive_is_blocked_before_the_shell',

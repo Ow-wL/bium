@@ -375,6 +375,38 @@ fn assert_recycled(status: &Status, original: &Path, id: FileId) -> PathBuf {
 
 // ───────────────────────── 시나리오 ─────────────────────────
 
+/// 맨 먼저 돈다: VM 환경(Windows 버전, 동기화 폴더 조회 결과, 볼륨 판정, 휴지통 설정, 보호 규칙)을 로그에 남긴다.
+/// 다른 시나리오가 실패했을 때 원인을 가리는 자료다. 아무것도 바꾸지 않는다.
+#[test]
+#[ignore = "일회용 VM 전용(환경 기록)"]
+fn vm_environment_report() {
+    let w = work("environment");
+    let ver = Command::new("cmd").args(["/c", "ver"]).output().unwrap();
+    eprintln!("Windows: {}", String::from_utf8_lossy(&ver.stdout).trim());
+    let (path, _) = text_file(&w.dir, "probe.txt");
+    eprintln!(
+        "동기화 폴더 조회(CfGetSyncRootInfoByPath): {:?}",
+        crate::delete::sync::cf_state(&path)
+    );
+    eprintln!("볼륨 판정: {:?}", crate::delete::volume::check(&path));
+    if let Ok(volume) = crate::delete::volume::check(&path) {
+        eprintln!("휴지통 설정: {:?}", bin_settings::read(&volume.guid));
+    }
+    eprintln!(
+        "보호 규칙 읽기: {:?}",
+        Context::load(&w.app, None).map(|_| "ok")
+    );
+    eprintln!(
+        "준비 판정: {:?}",
+        Context::load(&w.app, None).map(|ctx| check::assess(
+            &ctx,
+            &path,
+            check::Expect::Approved(&crate::delete::snapshot::take(&path).unwrap())
+        )
+        .map(|_| "통과"))
+    );
+}
+
 /// 보통 파일. 공개 진입점 `execute`를 그대로 쓴다.
 #[test]
 #[ignore = "일회용 VM 전용(실제 휴지통)"]
