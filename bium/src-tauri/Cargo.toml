@@ -71,6 +71,10 @@ bench = [
     "windows-sys/Win32_System_Threading",
 ]
 
+# 삭제(v0.5)의 실제 휴지통 통합 테스트(`src/delete/recycle/vm_tests.rs`)를 시험 빌드에 넣는다.
+# GitHub Actions 일회용 VM의 스크립트(`ci/delete-vm.ps1`)만 켠다. 사용자 PC에서 켜지 않는다.
+vm-tests = []
+
 [[example]]
 name = "scan_bench"
 required-features = ["bench"]
@@ -86,3 +90,8 @@ strip = true
 
 [dev-dependencies]
 tempfile = "3.27"
+
+# 일회용 VM 통합 테스트(v0.5)에서 휴지통 항목을 되살릴 때만 쓴다(휴지통 목록의 오른쪽 클릭 메뉴 동사).
+# 시험 빌드에만 붙고 앱 빌드에는 들어가지 않는다.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }

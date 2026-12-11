@@ -143,9 +143,13 @@ mod tests {
                     walk(&path, words, found, files);
                     continue;
                 }
-                // 시험 전용 파일(`tests.rs`, `tests/`)은 제품 코드가 아니다.
+                // 시험 전용 파일(`tests.rs`와 VM 통합 테스트 파일 하나)은 제품 코드가 아니다.
+                // VM 테스트 파일이 시험 빌드에만 선언되는지는 아래 테스트가 따로 확인한다.
                 if path.extension().is_none_or(|e| e != "rs")
                     || path.file_name().unwrap() == "tests.rs"
+                    || path
+                        .strip_prefix(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+                        .is_ok_and(|relative| relative == std::path::Path::new(VM_TESTS))
                 {
                     continue;
                 }
@@ -166,6 +170,30 @@ mod tests {
         let (mut found, mut files) = (Vec::new(), 0);
         walk(&src, words, &mut found, &mut files);
         (found, files)
+    }
+
+    /// 소스 검사에서 빼는 VM 통합 테스트 파일(`src` 기준).
+    const VM_TESTS: &str = "delete/recycle/vm_tests.rs";
+
+    /// VM 통합 테스트 파일은 `vm-tests` 기능을 켠 시험 빌드에서만 선언된다(제품 빌드에 들어가지 않는다).
+    #[test]
+    fn vm_tests_are_declared_only_for_feature_gated_test_builds() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        assert!(src.join(VM_TESTS).exists());
+        let parent = std::fs::read_to_string(src.join("delete/recycle.rs"))
+            .unwrap()
+            .replace("\r\n", "\n");
+        let declared: Vec<usize> = parent
+            .match_indices("mod vm_tests;")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(declared.len(), 1, "선언은 한 번");
+        let before = &parent[..declared[0]];
+        let attribute = before.trim_end().lines().last().unwrap().trim();
+        assert_eq!(
+            attribute,
+            "#[cfg(all(test, windows, feature = \"vm-tests\"))]"
+        );
     }
 
     /// 첫 테스트 모듈(`#[cfg(test)]` 다음 줄이 `mod`) 앞까지가 제품 코드다.

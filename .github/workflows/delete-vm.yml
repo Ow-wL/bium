@@ -1,0 +1,34 @@
+# 삭제(v0.5)의 실제 휴지통 통합 테스트(설계 9장 3층). GitHub Actions 일회용 VM에서만 돈다.
+# 실제 휴지통에 테스트 파일을 보내고 휴지통 설정(HKCU 레지스트리)을 바꾼다. 이 작업이 돈 VM은 끝나면 버려진다.
+# 릴리즈 워크플로가 설치 파일을 만들기 전에 이 워크플로를 부른다(공개 조건). Actions 탭에서 손으로도 돌릴 수 있다.
+name: delete-vm
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  recycle-bin:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    # 서드파티 액션은 태그가 옮겨져도 바뀌지 않게 커밋 SHA로 고정한다(release.yml과 같은 SHA).
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: "bium/src-tauri -> target"
+
+      - name: Real recycle bin tests
+        shell: pwsh
+        working-directory: bium/src-tauri
+        run: ./ci/delete-vm.ps1

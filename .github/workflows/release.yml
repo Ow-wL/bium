@@ -9,7 +9,15 @@ on:
       - "v*"
 
 jobs:
+  # v0.5 공개 조건: 설치 파일을 만들기 전에 일회용 VM에서 실제 휴지통 이동·되살리기와 사전 차단을 확인한다.
+  # 이 작업이 실패하면 아래 release 작업이 돌지 않아 초안 릴리즈가 만들어지지 않는다. 테스트는 따로 버려지는 VM에서 돈다.
+  delete-vm:
+    uses: ./.github/workflows/delete-vm.yml
+    permissions:
+      contents: read
+
   release:
+    needs: delete-vm
     runs-on: windows-latest
     permissions:
       contents: write # 릴리즈 생성과 파일 업로드에 필요

@@ -108,6 +108,20 @@ pub fn execute(
     cancel: &AtomicBool,
     on_item: impl FnMut(usize, &ItemResult),
 ) -> Result<BatchResult, StartError> {
+    execute_with(items, ctx, journal, cancel, on_item, &mut |_| {})
+}
+
+/// `execute`의 본체. `before_call`은 실행 직전 재확인을 통과한 뒤, Shell 항목을 만들기 바로 전에 불린다.
+/// 제품 경로(`execute`)는 아무것도 하지 않는 함수를 넘긴다. VM 통합 테스트만 이 자리에서 파일을
+/// 바꿔치기하고 Shell 호출 횟수를 센다(설계 9장 3층).
+fn execute_with(
+    items: &[Approved],
+    ctx: &Context,
+    journal: &mut Journal,
+    cancel: &AtomicBool,
+    on_item: impl FnMut(usize, &ItemResult),
+    before_call: &mut dyn FnMut(&Approved),
+) -> Result<BatchResult, StartError> {
     let sid = super::sync::current_sid().ok_or(StartError::NoSid)?;
     let job = JobId::new().map_err(|_| StartError::NoJobId)?;
     let shell = shell::Shell::new().map_err(StartError::ShellUnavailable)?;
@@ -117,6 +131,7 @@ pub fn execute(
         ctx,
         sid: &sid,
         shell,
+        before_call,
     };
     Ok(run(items, &mut steps, journal, &job, cancel, on_item))
 }
@@ -210,6 +225,7 @@ struct ShellSteps<'a> {
     ctx: &'a Context,
     sid: &'a OsStr,
     shell: shell::Shell,
+    before_call: &'a mut dyn FnMut(&Approved),
 }
 
 impl Steps for ShellSteps<'_> {
@@ -218,6 +234,7 @@ impl Steps for ShellSteps<'_> {
     }
 
     fn recycle(&mut self, item: &Approved) -> Call {
+        (self.before_call)(item);
         self.shell.recycle(&item.path)
     }
 
@@ -262,6 +279,12 @@ mod shell {
         SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN_FILESYSPATH, TSF_NORMAL,
     };
     use windows::core::{HSTRING, Interface};
+
+    #[cfg(test)]
+    thread_local! {
+        /// 이 스레드에서 `RecycleItem`을 실제로 부른 횟수(시험 빌드에만 있다).
+        pub static RECYCLE_ITEM_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
 
     /// 이 스레드의 COM 초기화. 버리면 해제한다.
     struct Com;
@@ -318,6 +341,9 @@ mod shell {
             // `windows` 크레이트의 `RecycleItem` 래퍼는 0 이상인 HRESULT를 모두 `Ok`로 바꾼다.
             // "보류"·"무시" 같은 완료 아님 코드를 구분하려고 함수 테이블을 직접 불러 원값을 받는다.
             let mut out: *mut core::ffi::c_void = std::ptr::null_mut();
+            // VM 통합 테스트가 Shell 항목 만들기 단계가 아니라 `RecycleItem`까지 갔는지 확인한다.
+            #[cfg(test)]
+            RECYCLE_ITEM_CALLS.with(|n| n.set(n.get() + 1));
             // SAFETY: `source`·`item`·`bin`은 살아 있는 인터페이스이고, `out`은 출력 포인터 하나를 받을 자리다.
             let hr = unsafe {
                 (Interface::vtable(&source).RecycleItem)(
@@ -359,6 +385,11 @@ mod shell {
         }
     }
 }
+
+/// 3층: 실제 휴지통을 쓰는 통합 테스트. `vm-tests` 기능을 켠 시험 빌드에만 들어가고, 일회용 VM에서만 돈다
+/// (`vm_tests.rs` 맨 위 참고).
+#[cfg(all(test, windows, feature = "vm-tests"))]
+mod vm_tests;
 
 #[cfg(test)]
 mod tests {
