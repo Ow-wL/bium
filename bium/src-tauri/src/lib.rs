@@ -1,4 +1,5 @@
 mod commands;
+mod delete;
 mod scan;
 mod settings;
 

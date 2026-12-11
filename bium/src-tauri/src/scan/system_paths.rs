@@ -46,6 +46,13 @@ pub fn profile_dir() -> Option<PathBuf> {
     known_folder(known::PROFILE)
 }
 
+/// Known Folder 하나의 위치(삭제 보호 경로용, `delete::policy`). 폴더가 없어도 위치를 돌려준다.
+#[cfg(windows)]
+pub(crate) fn known_folder_path(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    let _com = ComGuard::init(Apartment::Multi)?;
+    imp::known_folder(id)
+}
+
 /// 현재 사용자의 임시 폴더(`GetTempPathW`). 끝의 `\`는 떼어 낸다.
 pub fn temp_dir() -> Option<PathBuf> {
     imp::temp_dir()

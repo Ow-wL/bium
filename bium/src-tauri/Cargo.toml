@@ -29,13 +29,17 @@ tauri-plugin-dialog = "2"
 blake3 = "1.8"
 
 # Microsoft가 관리하는 Windows API 바인딩. 드라이브 사용량(진행률 어림), 시스템·다운로드·임시 폴더 위치,
-# 휴지통 크기 조회, 폴더·휴지통을 탐색기로 열기(v0.3 정리 추천), 중복 찾기에서 연 파일의 실제 경로·파일 ID 조회(v0.4)에 쓴다.
-# 파일을 바꾸지 않는다.
+# 휴지통 크기 조회, 폴더·휴지통을 탐색기로 열기(v0.3 정리 추천), 중복 찾기에서 연 파일의 실제 경로·파일 ID 조회(v0.4),
+# 삭제 전 판정(v0.5: 이름 비교, 드라이브·USB 판별, 휴지통 설정 레지스트리 읽기)에 쓴다. 여기까지는 파일을 바꾸지 않는다.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Registry",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
