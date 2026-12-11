@@ -1,13 +1,22 @@
 //! 삭제(휴지통 이동, v0.5). 설계: `docs/design/v0.5-delete.md`.
 //!
-//! 지금까지 들어온 부분(구현 1단계): 보호 정책(설계 3장), 드라이브·볼륨 판정(3.3), 휴지통 설정 사전 차단(4장).
-//! 모두 "막을지"만 판단하고 파일을 바꾸지 않는다. 휴지통 이동과 앱 명령 연결은 다음 단계에서 들어온다.
+//! 지금까지 들어온 부분:
+//! - 1단계: 보호 정책(설계 3장), 드라이브·볼륨 판정(3.3), 휴지통 설정 사전 차단(4장).
+//! - 2단계: 동기화 폴더(3.4), 파일 자체 조건(3.5), 상위 폴더 링크(3.1), 스냅샷·재확인(5.1, 5.2),
+//!   한 항목의 판정 순서(`check`), 휴지통 이동 결과 판정(5.3, `outcome`).
+//!
+//! 여기까지는 파일을 바꾸지 않는다. 휴지통 이동 호출, 기록, 앱 명령 연결은 다음 단계에서 들어온다.
 // 다음 단계에서 명령에 연결할 때까지 앱 코드에서는 아직 쓰지 않는다(테스트에서만 쓴다).
 #![allow(dead_code)]
 
 pub mod bin_settings;
+pub mod check;
+pub mod fileinfo;
+pub mod outcome;
 pub mod path;
 pub mod policy;
+pub mod snapshot;
+pub mod sync;
 pub mod volume;
 
 use serde::Serialize;
@@ -48,6 +57,24 @@ pub enum BlockReason {
     TooBigForRecycleBin,
     /// 휴지통 설정을 읽지 못했다(권한·형식 오류).
     RecycleBinSettingsUnreadable,
+    /// 동기화 폴더(OneDrive 등) 안.
+    SyncFolder,
+    /// 동기화 폴더인지 확인하지 못했다.
+    SyncCheckFailed,
+    /// 클라우드 파일 속성(온라인 전용, 항상 유지 등)이 있다.
+    CloudFile,
+    /// 파일이 아니다(폴더).
+    NotAFile,
+    /// 링크나 재분석 지점 자체.
+    LinkOrReparsePoint,
+    /// 경로 중간의 폴더가 링크·정션·마운트 지점이다.
+    LinkInPath,
+    /// 하드 링크가 둘 이상이다(한 이름만 옮겨져 공간이 비지 않는다).
+    HardLinked,
+    /// 시스템 속성 파일.
+    SystemFile,
+    /// 파일을 열 수 없어 확인하지 못했다(권한, 다른 프로그램이 사용 중 등).
+    CannotOpen,
 }
 
 /// 어떤 보호 규칙에 걸렸는지(설계 3.2).
@@ -73,4 +100,53 @@ pub enum Protect {
     Profile,
     KnownFolder,
     ScanRoot,
+}
+
+#[cfg(test)]
+mod tests {
+    /// 설계 5.3: 삭제 모듈의 제품 코드에는 영구 삭제로 이어지는 API가 없다(테스트 준비 코드는 제외).
+    /// 소스 문자열 검사라 완전한 증명은 아니지만, 실수로 들어오는 것을 막는다.
+    #[test]
+    fn no_permanent_delete_api_in_product_code() {
+        const FORBIDDEN: [&str; 8] = [
+            "DeleteFile",
+            "RemoveDirectory",
+            "remove_file",
+            "remove_dir",
+            "IFileOperation",
+            "SHFileOperation",
+            "FILE_FLAG_DELETE_ON_CLOSE",
+            "FileDispositionInfo",
+        ];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/delete");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            // 첫 테스트 모듈 앞까지가 제품 코드다.
+            let product = source
+                .find("#[cfg(test)]")
+                .into_iter()
+                .chain(source.find("#[cfg(all(test"))
+                .min()
+                .map_or(source.as_str(), |end| &source[..end]);
+            // 설명 주석(`//`로 시작하는 줄)은 빼고 본다.
+            let code: Vec<&str> = product
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .collect();
+            for word in FORBIDDEN {
+                assert!(
+                    !code.iter().any(|line| line.contains(word)),
+                    "{}: {word}",
+                    path.display()
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked >= 10, "검사한 파일 {checked}개");
+    }
 }

@@ -84,7 +84,8 @@ impl Roots {
     }
 
     /// 경로 하나를 경로 규칙만으로 판정한다. 이름 비교가 실패하면 통과시키지 않는다.
-    fn check_one(&self, target: &Path) -> Result<(), BlockReason> {
+    /// 대상을 열기 전에 기록 경로를 먼저 걸러 낼 때도 쓴다.
+    pub fn check_one(&self, target: &Path) -> Result<(), BlockReason> {
         let Some(parsed) = path::parse(target) else {
             return Err(BlockReason::UnsupportedPath);
         };
@@ -161,7 +162,7 @@ pub enum RealDir {
 
 /// 파일이나 폴더를 열어 실제 경로를 얻는다(링크·리디렉션을 따라간다).
 pub fn real_dir(path: &Path) -> RealDir {
-    imp::real_dir(path)
+    super::fileinfo::real_dir(path)
 }
 
 /// `real_dir`에서 실제 경로만 꺼낸다.
@@ -261,20 +262,8 @@ struct KnownFolders {
 
 #[cfg(windows)]
 mod imp {
-    use super::{KnownFolders, RealDir};
-    use crate::delete::path::strip_verbatim;
+    use super::KnownFolders;
     use crate::scan::system_paths::known_folder_path;
-    use std::ffi::OsString;
-    use std::fs::OpenOptions;
-    use std::io::ErrorKind;
-    use std::os::windows::ffi::OsStringExt;
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use std::path::Path;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
-    };
     use windows_sys::Win32::UI::Shell::{
         FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData,
         FOLDERID_LocalAppDataLow, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
@@ -310,62 +299,14 @@ mod imp {
             known,
         })
     }
-
-    pub fn real_dir(path: &Path) -> RealDir {
-        let opened = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(path);
-        let handle = match opened {
-            Ok(handle) => handle,
-            Err(err) if err.kind() == ErrorKind::NotFound => return RealDir::Missing,
-            Err(_) => return RealDir::Failed,
-        };
-        let mut buf = vec![0u16; 512];
-        loop {
-            let Ok(cap) = u32::try_from(buf.len()) else {
-                return RealDir::Failed;
-            };
-            // SAFETY: 핸들은 살아 있고 `buf`는 `cap`개의 u16을 쓸 수 있다.
-            let len = unsafe {
-                GetFinalPathNameByHandleW(
-                    handle.as_raw_handle(),
-                    buf.as_mut_ptr(),
-                    cap,
-                    FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
-                )
-            } as usize;
-            if len == 0 {
-                return RealDir::Failed;
-            }
-            if len < buf.len() {
-                buf.truncate(len);
-                break;
-            }
-            buf.resize(len + 1, 0);
-        }
-        let unc: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
-        if buf.starts_with(&unc) {
-            return RealDir::NotDrive;
-        }
-        match strip_verbatim(Path::new(&OsString::from_wide(&buf))) {
-            Some(real) => RealDir::Found(real),
-            None => RealDir::Failed,
-        }
-    }
 }
 
 #[cfg(not(windows))]
 mod imp {
-    use super::{KnownFolders, RealDir};
-    use std::path::Path;
+    use super::KnownFolders;
 
     pub fn known_folders() -> Option<KnownFolders> {
         None
-    }
-    pub fn real_dir(_path: &Path) -> RealDir {
-        RealDir::Failed
     }
 }
 

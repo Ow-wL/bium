@@ -47,6 +47,8 @@ pub struct Volume {
     /// `{...}` 형태의 볼륨 GUID. 휴지통 설정 레지스트리 키 이름이다.
     pub guid: OsString,
     pub total_bytes: u64,
+    /// 드라이브 문자가 가리키는 장치 이름(`QueryDosDeviceW`의 첫 문자열).
+    pub device: OsString,
 }
 
 pub fn judge(facts: &VolumeFacts) -> Result<Volume, BlockReason> {
@@ -68,10 +70,10 @@ pub fn judge(facts: &VolumeFacts) -> Result<Volume, BlockReason> {
     if !letter_volume.eq_ignore_ascii_case(handle_volume) {
         return Err(BlockReason::AliasDrive);
     }
-    match (&facts.letter_device, &facts.volume_device) {
-        (Some(letter), Some(volume)) if letter == volume => {}
+    let device = match (&facts.letter_device, &facts.volume_device) {
+        (Some(letter), Some(volume)) if letter == volume => letter.clone(),
         _ => return Err(BlockReason::AliasDrive),
-    }
+    };
     let Some(buses) = facts.buses.as_ref().filter(|b| !b.is_empty()) else {
         return Err(BlockReason::VolumeCheckFailed);
     };
@@ -88,7 +90,16 @@ pub fn judge(facts: &VolumeFacts) -> Result<Volume, BlockReason> {
     Ok(Volume {
         guid: letter_volume.into(),
         total_bytes,
+        device,
     })
+}
+
+/// 드라이브 문자가 지금도 `volume`과 같은 볼륨·장치를 가리키는지(설계 5.3 사후 확인).
+/// 대상 파일이 옮겨진 뒤에도 쓸 수 있게 파일을 열지 않고 드라이브 문자만 본다.
+pub fn still_mapped(letter: u8, volume: &Volume) -> bool {
+    let (guid, device) = imp::letter_mapping(letter as char);
+    guid.is_some_and(|g| volume.guid.eq_ignore_ascii_case(&g))
+        && device.as_ref() == Some(&volume.device)
 }
 
 /// `path`(이미 `X:\...` 형태로 확인한 경로)의 볼륨을 읽어 판정한다. 대상은 열기만 하고 바꾸지 않는다.
@@ -197,6 +208,15 @@ mod imp {
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    pub fn letter_mapping(letter: char) -> (Option<String>, Option<OsString>) {
+        let root = wide(&format!("{letter}:\\"));
+        let guid = volume_name_of_root(&root)
+            .as_deref()
+            .and_then(|name| guid_of(name, true))
+            .map(str::to_owned);
+        (guid, first_dos_target(&format!("{letter}:")))
     }
 
     pub fn facts(letter: u8, path: &Path) -> VolumeFacts {
@@ -427,10 +447,14 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::VolumeFacts;
+    use std::ffi::OsString;
     use std::path::Path;
 
     pub fn facts(_letter: u8, _path: &Path) -> VolumeFacts {
         VolumeFacts::default()
+    }
+    pub fn letter_mapping(_letter: char) -> (Option<String>, Option<OsString>) {
+        (None, None)
     }
 }
 
@@ -616,6 +640,10 @@ mod tests {
         let volume = judge(&facts).expect("내장 NTFS 디스크");
         assert!(valid_guid(&volume.guid.to_string_lossy()));
         assert!(volume.total_bytes > 0);
+        assert!(still_mapped(letter, &volume));
+        let mut moved = volume.clone();
+        moved.device = r"\Device\Elsewhere".into();
+        assert!(!still_mapped(letter, &moved));
         assert_eq!(check(&real), Ok(volume));
     }
 
