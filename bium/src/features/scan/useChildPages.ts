@@ -27,8 +27,10 @@ const EMPTY: PagesState = { header: null, pages: new Map(), error: null };
  * - 화면이 `ensureRows(first, last)`로 보이는 행 범위를 알려주면, 비어 있는 페이지만 요청한다.
  * - 폴더가 바뀌면(scanId, folderId) 방문 번호를 올리고 캐시를 비운다. 이전 방문의 늦은 응답은 버린다.
  *   같은 방문 안에서는 페이지 응답이 순서와 상관없이 모두 유효하다.
+ * - 삭제 결과가 반영되면(epoch) 같은 폴더를 다시 받는다. 이때는 머리 정보(전체 수)를 남겨 둬서
+ *   목록 높이가 0이 되었다가 스크롤이 맨 위로 튀지 않게 한다.
  */
-export function useChildPages(scanId: ScanId, folderId: NodeId | null) {
+export function useChildPages(scanId: ScanId, folderId: NodeId | null, epoch = 0) {
   const [state, setState] = useState<PagesState>(EMPTY);
   const visitRef = useRef(0);
   // 지금 방문에서 요청 중인 페이지 번호. 같은 페이지를 두 번 요청하지 않게 한다.
@@ -65,8 +67,10 @@ export function useChildPages(scanId: ScanId, folderId: NodeId | null) {
           setState((prev) => ({ ...prev, error: toErrorInfo(reason) }));
         });
     },
-    [scanId, folderId],
+    // epoch는 본문에서 쓰지 않지만, 바뀌면 새 함수가 되어 아래 effect가 다시 받게 한다.
+    [scanId, folderId, epoch],
   );
+  const folderKeyRef = useRef<string | null>(null);
 
   // 폴더가 바뀌면 새 방문을 시작하고 첫 페이지를 요청한다.
   // React 개발 모드(StrictMode)에서는 이 effect가 두 번 실행되지만, 두 번째 방문이 첫 번째를 덮어쓰므로 결과는 같다.
@@ -74,9 +78,12 @@ export function useChildPages(scanId: ScanId, folderId: NodeId | null) {
     visitRef.current += 1;
     inFlightRef.current = new Set();
     cachedRef.current = new Set();
-    setState(EMPTY);
+    const folderKey = `${scanId}:${folderId ?? "root"}`;
+    const sameFolder = folderKeyRef.current === folderKey;
+    folderKeyRef.current = folderKey;
+    setState((prev) => (sameFolder ? { header: prev.header, pages: new Map(), error: null } : EMPTY));
     requestPage(0);
-  }, [requestPage]);
+  }, [requestPage, scanId, folderId]);
 
   /** 화면에 보이는(여유분 포함) 행 범위 [first, last]의 페이지를 확보한다. */
   const ensureRows = useCallback(

@@ -64,7 +64,13 @@ export function ScanPanel() {
       {state.phase === "running" && <RunningView state={state} />}
       {state.phase === "finished" && (
         // 스캔이 바뀌면 key가 바뀌어 보고 있던 폴더 위치도 처음(루트)으로 돌아간다.
-        <ScanResult key={state.scanId} scanId={state.scanId} summary={state.summary} />
+        <ScanResult
+          key={state.scanId}
+          scanId={state.scanId}
+          summary={state.summary}
+          generation={state.generation}
+          deleting={state.deleting}
+        />
       )}
       {state.phase === "failed" && <ErrorView error={state.error} />}
     </section>

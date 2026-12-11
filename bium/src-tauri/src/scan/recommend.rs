@@ -9,6 +9,7 @@
 use super::category::FileCategory;
 use super::system_paths::{SystemDirs, is_within};
 use super::{NodeId, NodeKind, ScanTree, is_cloud_not_local};
+use crate::delete::BlockReason;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -93,6 +94,9 @@ pub struct RecFile {
     pub modified: Option<i64>,
     pub category: &'static str,
     pub caution: Option<Caution>,
+    /// "지울 수 없음" 표시(설계 8장). 서비스가 채운다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<BlockReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -205,6 +209,7 @@ fn rec_file(tree: &ScanTree, id: NodeId, dirs: &SystemDirs) -> RecFile {
         modified: node.modified.and_then(epoch_millis),
         category: FileCategory::of(&node.name).as_str(),
         caution: Caution::of(&path, node.attributes, dirs),
+        block: None,
     }
 }
 

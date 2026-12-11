@@ -14,8 +14,9 @@ use super::system_paths::{self, SystemDirs};
 use super::treemap::{self, Treemap};
 use super::view::{self, ChildrenPage, QueryError, RowLocation, SkippedPage};
 use super::{NodeId, ROOT_ID, ScanError, ScanTree, scan, volume};
+use crate::delete::check;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::SystemTime;
@@ -23,7 +24,7 @@ use std::time::SystemTime;
 mod delete_ops;
 pub use delete_ops::{
     DeleteError, DeleteEvent, ExecStarted, LogStatus, PlanView, Target, begin_delete, log_file,
-    log_status, open_for_delete, run_delete_worker,
+    open_for_delete, run_delete_worker,
 };
 
 /// 스캔마다 새로 붙는 번호. 화면과 주고받는 모든 요청·이벤트에 붙여,
@@ -274,6 +275,14 @@ pub struct ScanService {
     inner: Mutex<Inner>,
     /// 주의 표시에 쓰는 시스템 폴더 위치. 처음 쓸 때 한 번만 읽는다(잠금 밖에서).
     system_dirs: OnceLock<SystemDirs>,
+    /// 앱 설정 폴더(보호 규칙에 넣는다). 앱이 시작할 때 알려 준다. 없으면 목록 행에 삭제 표시를 하지 않는다.
+    app_dir: OnceLock<PathBuf>,
+    /// 목록 행 표시용 보호 규칙. 처음 읽는 데 성공하면 담아 둔다(잠금 밖에서 읽는다).
+    /// 준비·실행은 이것을 쓰지 않고 매번 새로 읽는다. 그래서 행 표시는 안내이고, 판정은 준비 단계가 한다.
+    mark_rules: OnceLock<delete_ops::MarkRules>,
+    /// 앱 시작 때의 삭제 기록 확인 결과(처음 성공한 것). 기록을 다시 열면 이미 "확인 필요"를 붙인 항목은
+    /// 세지 않으므로, 화면이 다시 물어도(새로고침, 개발 모드의 두 번 실행) 같은 알림을 보이려고 기억한다.
+    startup_log: Mutex<Option<delete_ops::LogStatus>>,
 }
 
 impl ScanService {
@@ -357,9 +366,21 @@ impl ScanService {
         offset: u32,
         limit: u32,
     ) -> Result<ChildrenPage, QueryError> {
-        self.with_result(scan_id, |tree| {
-            view::children_page(tree, scan_id, node_id.unwrap_or(ROOT_ID), offset, limit)
-        })
+        let rules = self.mark_rules();
+        let inner = self.lock();
+        let tree = result_tree(&inner, scan_id)?;
+        let mut page =
+            view::children_page(tree, scan_id, node_id.unwrap_or(ROOT_ID), offset, limit)?;
+        if let Some(rules) = rules {
+            let marker = delete_ops::Marker {
+                rules,
+                pending: &inner.pending,
+            };
+            for item in &mut page.items {
+                item.block = marker.node(tree, item.id);
+            }
+        }
+        Ok(page)
     }
 
     /// 건너뛴 항목(F-SCAN-5)을 페이지 단위로 조회한다.
@@ -425,9 +446,31 @@ impl ScanService {
     /// 크기 상위 파일(F-REC-1).
     pub fn large_files(&self, scan_id: ScanId, limit: u32) -> Result<RecList, QueryError> {
         let dirs = self.system_dirs();
-        self.with_result(scan_id, |tree| {
-            Ok(recommend::large_files(tree, scan_id, limit, dirs))
+        self.rec_list(scan_id, |tree| {
+            recommend::large_files(tree, scan_id, limit, dirs)
         })
+    }
+
+    /// 추천 목록을 만들고 행마다 삭제 표시를 붙인다.
+    fn rec_list(
+        &self,
+        scan_id: ScanId,
+        make: impl FnOnce(&ScanTree) -> RecList,
+    ) -> Result<RecList, QueryError> {
+        let rules = self.mark_rules();
+        let inner = self.lock();
+        let tree = result_tree(&inner, scan_id)?;
+        let mut list = make(tree);
+        if let Some(rules) = rules {
+            let marker = delete_ops::Marker {
+                rules,
+                pending: &inner.pending,
+            };
+            for item in &mut list.items {
+                item.block = marker.node(tree, item.id);
+            }
+        }
+        Ok(list)
     }
 
     /// 오래 수정되지 않은 큰 파일(F-REC-2). 기준 시각은 요청을 받은 때다.
@@ -440,15 +483,54 @@ impl ScanService {
     ) -> Result<RecList, QueryError> {
         let dirs = self.system_dirs();
         let now = SystemTime::now();
-        self.with_result(scan_id, |tree| {
-            Ok(recommend::old_files(
-                tree, scan_id, now, period, min_size, limit, dirs,
-            ))
+        self.rec_list(scan_id, |tree| {
+            recommend::old_files(tree, scan_id, now, period, min_size, limit, dirs)
         })
     }
 
     fn system_dirs(&self) -> &SystemDirs {
         self.system_dirs.get_or_init(SystemDirs::current)
+    }
+
+    /// 앱 설정 폴더를 알려 준다(앱 시작 때 한 번).
+    pub fn set_app_dir(&self, dir: PathBuf) {
+        let _ = self.app_dir.set(dir);
+    }
+
+    /// 목록 행 표시용 규칙. 설정 폴더를 모르면(시험 등) 표시하지 않는다(바깥 `None`).
+    /// 읽지 못했으면 안쪽 `None`(모든 파일을 "보호 경로를 확인할 수 없음"으로 표시).
+    /// 실패는 담아 두지 않는다: 시작 때의 일시 오류가 풀리면 다음 목록 조회에서 다시 읽는다.
+    /// 잠금을 잡기 전에 부른다: 읽을 때 디스크와 레지스트리를 본다.
+    pub fn mark_rules(&self) -> Option<Option<&delete_ops::MarkRules>> {
+        let dir = self.app_dir.get()?;
+        if let Some(rules) = self.mark_rules.get() {
+            return Some(Some(rules));
+        }
+        match check::Context::load(dir, None) {
+            Ok(rules) => {
+                // 동시에 읽었으면 먼저 담긴 쪽을 쓴다(내용은 같다).
+                let _ = self.mark_rules.set(rules);
+                Some(self.mark_rules.get())
+            }
+            Err(_) => Some(None),
+        }
+    }
+
+    /// 앱 시작 때의 삭제 기록 상태(설계 6장). 처음 `Ready`를 얻으면 기억해 두고 그 뒤에는 그대로 돌려준다.
+    /// 동시에 물으면 한쪽이 기다린다(둘이 함께 열면 하나가 `Busy`를 받아 알림을 놓치므로).
+    pub fn startup_log_status(&self, app_dir: &Path) -> delete_ops::LogStatus {
+        let mut cached = self
+            .startup_log
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(status) = cached.as_ref() {
+            return status.clone();
+        }
+        let status = delete_ops::log_status(app_dir);
+        if matches!(status, delete_ops::LogStatus::Ready { .. }) {
+            *cached = Some(status.clone());
+        }
+        status
     }
 
     /// 위치 측정 하나를 예약한다. `scan_id`는 측정을 요청한 결과 화면의 스캔 번호다.
@@ -479,7 +561,12 @@ impl ScanService {
 
     /// 측정이 끝나면 임시 파일 경로를 남기고 보고서를 돌려준다.
     /// 그사이 취소됐거나(새 스캔 시작 포함) 다른 측정으로 바뀌었으면 `None`(결과를 버린다).
-    pub fn finish_measure(&self, measure_id: u64, measured: Measured) -> Option<LocationReport> {
+    pub fn finish_measure(
+        &self,
+        measure_id: u64,
+        mut measured: Measured,
+    ) -> Option<LocationReport> {
+        let rules = self.mark_rules();
         let mut inner = self.lock();
         let current = inner
             .measuring
@@ -494,6 +581,20 @@ impl ScanService {
         }
         if !current {
             return None;
+        }
+        if let Some(rules) = rules {
+            let marker = delete_ops::Marker {
+                rules,
+                pending: &inner.pending,
+            };
+            for (file, entry) in measured
+                .report
+                .temp_files
+                .iter_mut()
+                .zip(&measured.temp_entries)
+            {
+                file.block = marker.path(&entry.path, false);
+            }
         }
         inner.temp_entries = Some((measure_id, measured.temp_entries));
         Some(measured.report)
@@ -691,13 +792,7 @@ impl ScanService {
         f: impl FnOnce(&ScanTree) -> Result<T, QueryError>,
     ) -> Result<T, QueryError> {
         let inner = self.lock();
-        if inner.running.is_some() {
-            return Err(QueryError::StaleScan);
-        }
-        match &inner.last {
-            Some(completed) if completed.scan_id == scan_id => f(&completed.tree),
-            _ => Err(QueryError::StaleScan),
-        }
+        f(result_tree(&inner, scan_id)?)
     }
 
     /// 이전 결과를 꺼낸다. 호출한 쪽이 잠금 밖에서 버리게 해서,
@@ -841,6 +936,17 @@ impl Drop for ReleaseOnDrop<'_> {
         if self.armed {
             self.service.release(self.scan_id);
         }
+    }
+}
+
+/// 조회할 수 있는 결과 트리. 스캔 중이거나 다른 스캔의 번호면 `StaleScan`.
+fn result_tree(inner: &Inner, scan_id: ScanId) -> Result<&ScanTree, QueryError> {
+    if inner.running.is_some() {
+        return Err(QueryError::StaleScan);
+    }
+    match &inner.last {
+        Some(completed) if completed.scan_id == scan_id => Ok(&completed.tree),
+        _ => Err(QueryError::StaleScan),
     }
 }
 

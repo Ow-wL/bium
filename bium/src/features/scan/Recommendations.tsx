@@ -20,6 +20,9 @@ import {
   type ScanId,
 } from "./api";
 import { listErrorKey, revealErrorKey } from "./messages";
+import type { BlockReason, Target } from "../delete/api";
+import { CheckedBar, cannotCheckReason, RowCheck } from "../delete/CheckedBar";
+import { useDeleteFlowContext } from "../delete/useDeleteFlow";
 
 /** 목록마다 보여 줄 최대 개수. Rust 상한(500)보다 작게, 한 번 훑어볼 만큼. */
 const LIST_LIMIT = 100;
@@ -38,19 +41,24 @@ export interface Row {
   modified: number | null;
   category: FileCategory;
   caution: Caution | null;
-  /** 탐색기에서 위치 보기. 경로가 아니라 ID(또는 측정 번호와 순번)를 보낸다. */
-  reveal: () => Promise<void>;
+  /** 탐색기에서 위치 보기. 경로가 아니라 ID(또는 측정 번호와 순번)를 보낸다. 없으면 버튼을 끈다(무효가 된 측정). */
+  reveal?: () => Promise<void>;
   /** 주의 표시 외에 더 붙일 배지(예: 하드 링크). */
   badges?: { key: string; label: string; title: string }[];
+  /** 휴지통으로 보낼 때 Rust에 보낼 대상 ID. 없으면 체크 상자를 두지 않는다(중복 파일 목록 등). */
+  target?: Target;
+  /** 지울 수 없는 이유(Rust가 경로 규칙으로 미리 본 것). */
+  block?: BlockReason;
 }
 
 /**
  * 정리 추천 탭(F-REC-1 ~ 4). 위에는 임시 폴더·다운로드·휴지통 요약, 아래에는 고른 목록 하나.
- * 읽기 전용이다. 선택은 "탐색기에서 위치 보기"를 위한 것이고 삭제용 선택(체크)은 없다.
+ * 행을 고르면 "탐색기에서 위치 보기", 체크하면 휴지통으로 보낼 수 있다(v0.5, 기본은 선택 없음: F-REC-5).
  */
 export function RecommendView({ scanId }: { scanId: ScanId }) {
   const { t } = useTranslation();
-  const locations = useLocations(scanId);
+  const epoch = useDeleteFlowContext()?.epoch ?? 0;
+  const locations = useLocations(scanId, epoch);
   const [kind, setKind] = useState<ListKind>("large");
   const [period, setPeriod] = useState<AgePeriod>("oneYear");
 
@@ -89,7 +97,7 @@ export function RecommendView({ scanId }: { scanId: ScanId }) {
         {kind === "temp" ? (
           <TempFileList state={locations.state} />
         ) : (
-          <ScanFileList key={kind} scanId={scanId} kind={kind} period={period} />
+          <ScanFileList key={kind} scanId={scanId} kind={kind} period={period} epoch={epoch} />
         )}
       </section>
       <p className="note rec-note">{t("rec.readOnlyNote")}</p>
@@ -102,7 +110,9 @@ export function RecommendView({ scanId }: { scanId: ScanId }) {
 type LocationsState =
   | { status: "measuring"; previous: LocationReport | null }
   | { status: "done"; report: LocationReport }
-  | { status: "failed"; kind: string; previous: LocationReport | null };
+  | { status: "failed"; kind: string; previous: LocationReport | null }
+  /** 삭제 결과가 반영되어 Rust가 측정 결과를 지웠다(설계 7.2). 다시 측정할 때까지 이전 숫자만 흐리게 보인다. */
+  | { status: "stale"; previous: LocationReport | null };
 
 function reportOf(state: LocationsState): LocationReport | null {
   return state.status === "done" ? state.report : state.previous;
@@ -112,8 +122,12 @@ function reportOf(state: LocationsState): LocationReport | null {
 const BUSY_RETRY_MS = 400;
 const BUSY_RETRIES = 10;
 
-/** 탭을 처음 열 때 한 번 측정하고, "다시 측정"을 누르면 다시 한다. 늦게 온 이전 응답은 버린다. */
-function useLocations(scanId: ScanId) {
+/**
+ * 탭을 처음 열 때 한 번 측정하고, "다시 측정"을 누르면 다시 한다. 늦게 온 이전 응답은 버린다.
+ * 삭제 결과가 반영되면(epoch) 측정 결과도 무효가 되므로(Rust가 지운다) "다시 측정" 안내로 바꾼다.
+ * 자동으로 다시 재지 않는다: 확인이 필요한 파일이 목록에서 말없이 사라지지 않게, 다시 재는 때는 사용자가 정한다.
+ */
+function useLocations(scanId: ScanId, epoch: number) {
   const [state, setState] = useState<LocationsState>({ status: "measuring", previous: null });
   const requestRef = useRef(0);
 
@@ -144,6 +158,13 @@ function useLocations(scanId: ScanId) {
     };
   }, [measure]);
 
+  const firstEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === firstEpochRef.current) return;
+    requestRef.current += 1;
+    setState((prev) => ({ status: "stale", previous: reportOf(prev) }));
+  }, [epoch]);
+
   return { state, measure };
 }
 
@@ -152,6 +173,7 @@ function LocationsSection({ state, onRemeasure }: { state: LocationsState; onRem
   const locale = i18n.resolvedLanguage ?? "en";
   const report = reportOf(state);
   const measuring = state.status === "measuring";
+  const stale = state.status === "stale";
 
   return (
     <section className="rec-locations" aria-labelledby="rec-locations-title" aria-busy={measuring}>
@@ -170,13 +192,18 @@ function LocationsSection({ state, onRemeasure }: { state: LocationsState; onRem
             {t(measureErrorKey(state.kind))}
           </span>
         )}
+        {stale && (
+          <span role="status" className="selection-error">
+            {t("rec.locations.stale")}
+          </span>
+        )}
         <button type="button" className="btn btn-sm" onClick={onRemeasure} disabled={measuring}>
           {t("rec.locations.remeasure")}
         </button>
       </div>
       <div className="loc-grid">
         {(report?.locations ?? []).map((location) => (
-          <LocationCard key={location.kind} location={location} dimmed={measuring} />
+          <LocationCard key={location.kind} location={location} dimmed={measuring || stale} />
         ))}
         {!report &&
           (["userTemp", "windowsTemp", "downloads", "recycleBin"] as const).map((kind) => (
@@ -283,7 +310,17 @@ function measureErrorKey(kind: string): MeasureErrorKey {
 type ListState = { status: "loading" } | { status: "done"; list: RecList } | { status: "failed"; kind: string };
 
 /** 스캔 결과에서 고르는 두 목록(큰 파일, 오래 수정되지 않은 파일). */
-function ScanFileList({ scanId, kind, period }: { scanId: ScanId; kind: "large" | "old"; period: AgePeriod }) {
+function ScanFileList({
+  scanId,
+  kind,
+  period,
+  epoch,
+}: {
+  scanId: ScanId;
+  kind: "large" | "old";
+  period: AgePeriod;
+  epoch: number;
+}) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en";
   const [state, setState] = useState<ListState>({ status: "loading" });
@@ -301,7 +338,8 @@ function ScanFileList({ scanId, kind, period }: { scanId: ScanId; kind: "large" 
     return () => {
       active = false;
     };
-  }, [scanId, kind, period]);
+    // epoch: 삭제 결과가 반영되면 다시 받는다.
+  }, [scanId, kind, period, epoch]);
 
   const explain =
     kind === "large" ? t("rec.explain.large") : t("rec.explain.old", { size: formatBytes(OLD_MIN_SIZE, locale) });
@@ -326,6 +364,7 @@ function ScanFileList({ scanId, kind, period }: { scanId: ScanId; kind: "large" 
     ...file,
     key: String(file.id),
     reveal: () => revealItem(scanId, file.id),
+    target: { kind: "node", nodeId: file.id },
   }));
   const summary = (
     <>
@@ -342,7 +381,16 @@ function ScanFileList({ scanId, kind, period }: { scanId: ScanId; kind: "large" 
     </>
   );
 
-  return <FileRows key={`${kind}-${period}`} explain={explain} summary={summary} rows={rows} emptyText={t("rec.empty")} />;
+  // 체크는 그 목록 안에서만 유지한다(목록 종류·기간이 바뀌거나 삭제 결과가 반영되면 지운다).
+  return (
+    <FileRows
+      key={`${kind}-${period}-${epoch}`}
+      explain={explain}
+      summary={summary}
+      rows={rows}
+      emptyText={t("rec.empty")}
+    />
+  );
 }
 
 /** 임시 폴더의 큰 파일. 위치 측정 결과에 함께 들어 있다. */
@@ -360,27 +408,36 @@ function TempFileList({ state }: { state: LocationsState }) {
           <p role="alert" className="rec-message">
             {t("rec.tempFailed")}
           </p>
+        ) : state.status === "stale" ? (
+          <p className="rec-message">{t("rec.tempStale")}</p>
         ) : (
           <p className="rec-message muted">{t("rec.locations.measuring")}</p>
         )}
       </>
     );
   }
+  // 지금 유효한 측정 결과일 때만 체크할 수 있다. 다시 재는 중이거나, 재기에 실패해 이전 목록을 보이거나,
+  // 삭제로 무효가 된 목록은 Rust가 그 측정 번호를 받지 않으므로 체크 상자를 두지 않는다.
+  const current = state.status === "done";
   const rows: Row[] = report.tempFiles.map((file) => ({
     ...file,
     key: `${report.measureId}-${file.index}`,
-    reveal: () => revealTempFile(report.measureId, file.index),
+    // 삭제로 무효가 된 측정은 Rust가 지웠으므로 위치 보기도 끈다(다시 측정하면 켜진다).
+    reveal: state.status === "stale" ? undefined : () => revealTempFile(report.measureId, file.index),
+    target: current ? { kind: "tempFile", measureId: report.measureId, index: file.index } : undefined,
   }));
   // 다시 측정이 실패해 이전 결과를 보여 줄 때는 언제 측정한 목록인지 밝힌다.
   const summary =
-    state.status === "failed" ? (
+    state.status === "stale" ? (
+      <span className="selection-error">{t("rec.tempStale")}</span>
+    ) : state.status === "failed" ? (
       <span className="selection-error">
         {t("rec.tempPrevious", {
           time: new Intl.DateTimeFormat(locale, { timeStyle: "short" }).format(report.measuredAt),
         })}
       </span>
     ) : null;
-  return <FileRows key={report.measureId} explain={explain} summary={summary} rows={rows} emptyText={t("rec.tempEmpty")} />;
+  return <FileRows key={`${report.measureId}-${current}`} explain={explain} summary={summary} rows={rows} emptyText={t("rec.tempEmpty")} />;
 }
 
 /** 선택 정보 줄 + 머리 줄 + 행들. 행을 고르고 "탐색기에서 위치 보기"를 누른다(두 번 눌러도 된다). */
@@ -401,6 +458,26 @@ export function FileRows({
   const [reveal, setReveal] = useState<ActionState>({ status: "idle" });
   const requestRef = useRef(0);
   const selected = rows.find((row) => row.key === selectedKey) ?? null;
+  const del = useDeleteFlowContext();
+  // 체크 상자는 대상 ID가 있는 목록에서만(삭제 흐름이 있을 때만) 보인다.
+  const checkable = del !== null && rows.some((row) => row.target);
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const checkedRows = rows.filter((row) => checked.has(row.key) && row.target);
+  const checkedSize = checkedRows.reduce((sum, row) => sum + row.size, 0);
+
+  function checkReason(row: Row) {
+    return row.target ? cannotCheckReason(t, "file", row.block) : t("del.block.other");
+  }
+
+  function toggleCheck(row: Row) {
+    if (checkReason(row) !== null) return;
+    setChecked((prev) => {
+      const next = new Set(prev);
+      if (next.has(row.key)) next.delete(row.key);
+      else next.add(row.key);
+      return next;
+    });
+  }
   const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
 
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
@@ -423,13 +500,16 @@ export function FileRows({
       e.preventDefault();
       void handleReveal(rows[index]);
     } else if (e.key === " ") {
+      // 스페이스: 고르고, 체크할 수 있는 목록이면 체크도 바꾼다.
       e.preventDefault();
       select(rows[index].key);
+      if (checkable) toggleCheck(rows[index]);
     }
   }
   const focusKey = selected?.key ?? rows[0]?.key;
 
   async function handleReveal(row: Row) {
+    if (!row.reveal) return;
     const request = ++requestRef.current;
     setReveal({ status: "pending" });
     try {
@@ -473,18 +553,28 @@ export function FileRows({
           <button
             type="button"
             className="btn"
-            disabled={!selected || reveal.status === "pending"}
+            disabled={!selected?.reveal || reveal.status === "pending"}
             onClick={() => selected && handleReveal(selected)}
           >
             {reveal.status === "pending" ? t("selection.revealing") : t("selection.reveal")}
           </button>
         </div>
       </div>
+      {checkable && del && (
+        <CheckedBar
+          count={checkedRows.length}
+          size={checkedSize}
+          busy={del.flow.phase !== "idle"}
+          onClear={() => setChecked(new Set())}
+          onSend={() => del.request(checkedRows.flatMap((row) => (row.target ? [row.target] : [])))}
+        />
+      )}
       {rows.length === 0 ? (
         <p className="rec-message muted">{emptyText}</p>
       ) : (
-        <div className="rec-table">
+        <div className={`rec-table${checkable ? " has-check" : ""}`}>
           <div className="rec-row rec-row-head" aria-hidden="true">
+            {checkable && <span />}
             <span>{t("rec.columns.name")}</span>
             <span>{t("rec.columns.modified")}</span>
             <span>{t("rec.columns.size")}</span>
@@ -505,6 +595,14 @@ export function FileRows({
                 onDoubleClick={() => handleReveal(row)}
                 onKeyDown={(e) => onRowKeyDown(e, index)}
               >
+                {checkable && (
+                  <RowCheck
+                    name={row.name}
+                    checked={checked.has(row.key)}
+                    reason={checkReason(row)}
+                    onToggle={() => toggleCheck(row)}
+                  />
+                )}
                 <span className="rec-name">
                   <span className="rec-name-line">
                     <span className={`swatch cat-${row.category}`} aria-hidden="true" />

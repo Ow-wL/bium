@@ -11,6 +11,7 @@ use super::is_cloud_not_local;
 use super::recommend::{self, Caution, RecFile};
 use super::system_paths::{self, SystemDirs, is_within, same_path};
 use super::{ScanError, ScanTree, scan};
+use crate::delete::BlockReason;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -106,6 +107,9 @@ pub struct TempFile {
     pub category: &'static str,
     /// 주의 표시(F-REC-4). 예: 읽을 수 있는 Windows 임시 폴더의 파일, 시스템 속성 파일.
     pub caution: Option<Caution>,
+    /// "지울 수 없음" 표시(설계 8장). 서비스가 측정을 받을 때 채운다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<BlockReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -270,6 +274,7 @@ pub fn measure(env: &Environment, measure_id: u64, cancel: &AtomicBool) -> Measu
             modified: file.modified,
             category: file.category,
             caution: file.caution,
+            block: None,
         });
     }
 

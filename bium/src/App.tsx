@@ -4,6 +4,7 @@ import { SettingsSaveNotice } from "./components/SettingsSaveNotice";
 import { ThemeSelect } from "./components/ThemeSelect";
 import { ScanPanel } from "./features/scan/ScanPanel";
 import { UpdateBanner } from "./features/update/UpdateBanner";
+import { DeleteLogNotice } from "./features/delete/DeleteLogNotice";
 import logoUrl from "./assets/logo.svg";
 import "./App.css";
 
@@ -24,6 +25,7 @@ function App() {
         </div>
       </header>
       <UpdateBanner />
+      <DeleteLogNotice />
       <SettingsSaveNotice />
 
       <main className="app-main">

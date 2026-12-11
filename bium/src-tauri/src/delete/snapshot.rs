@@ -42,6 +42,7 @@ pub struct ScanValues {
 
 /// 무엇이 달라졌는지.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ChangeReason {
     /// 파일이 없다.
     Missing,

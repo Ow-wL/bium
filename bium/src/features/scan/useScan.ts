@@ -29,7 +29,11 @@ export type ScanState =
       live: boolean;
     }
   /** scanId: 이 결과의 목록을 조회할 때 쓴다. */
-  | { phase: "finished"; scanId: ScanId; summary: ScanSummary }
+  /**
+   * 상태 조회로 되찾았을 때: `generation`은 그 요약의 결과 세대(삭제 흐름이 요약과 같은 시점에서 출발하게),
+   * `deleting`은 그때 휴지통 삭제가 돌고 있었는지(새로고침 전에 시작한 삭제의 끝을 알리게).
+   */
+  | { phase: "finished"; scanId: ScanId; summary: ScanSummary; generation?: number; deleting?: boolean }
   | { phase: "failed"; error: ErrorInfo };
 
 const STATUS_POLL_MS = 1000;
@@ -121,7 +125,13 @@ export function useScan() {
             live: false,
           });
         } else if (status.lastScanId !== null && status.lastSummary) {
-          setState({ phase: "finished", scanId: status.lastScanId, summary: status.lastSummary });
+          setState({
+            phase: "finished",
+            scanId: status.lastScanId,
+            summary: status.lastSummary,
+            generation: status.generation,
+            deleting: status.deleting,
+          });
         }
       })
       .catch(() => {});
@@ -137,7 +147,13 @@ export function useScan() {
         .then((status) => {
           if (attempt !== attemptRef.current || status.runningScanId === reattachedScanId) return;
           if (status.lastScanId === reattachedScanId && status.lastSummary) {
-            setState({ phase: "finished", scanId: reattachedScanId, summary: status.lastSummary });
+            setState({
+              phase: "finished",
+              scanId: reattachedScanId,
+              summary: status.lastSummary,
+              generation: status.generation,
+              deleting: status.deleting,
+            });
           } else {
             // 실패로 끝났다. 자세한 이유는 이벤트로만 오므로 알 수 없다.
             setState({ phase: "idle" });

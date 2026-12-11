@@ -1,6 +1,7 @@
 // Rust 스캔 명령(src-tauri/src/commands.rs)과 주고받는 타입과 함수.
 // 타입 모양은 Rust 쪽 serde 설정(scan/service.rs)과 맞춰야 한다.
 import { Channel, invoke } from "@tauri-apps/api/core";
+import type { BlockReason } from "../delete/api";
 
 export type ScanId = number;
 
@@ -39,6 +40,12 @@ export interface ScanStatus {
   runningScanId: ScanId | null;
   lastScanId: ScanId | null;
   lastSummary: ScanSummary | null;
+  /** 결과 세대. 스캔이 끝나거나 삭제 결과를 반영할 때마다 늘어난다. 바뀌면 목록을 다시 받는다. */
+  generation: number;
+  /** 본 결과에 반영하지 못한 삭제가 있었다(다시 스캔 안내). */
+  outdated: boolean;
+  /** 삭제를 준비하거나 실행하는 중이다. */
+  deleting: boolean;
 }
 
 /**
@@ -73,6 +80,8 @@ export interface NodeInfo {
   cloudNotLocal: boolean;
   /** 파일 종류(F-VIZ-4). 파일만 있고 폴더·링크는 null. */
   category: FileCategory | null;
+  /** 크기순 목록의 파일 행에만: 지울 수 없는 이유(경로 규칙으로 미리 본 것, 최종 판정은 준비 때). */
+  block?: BlockReason;
 }
 
 /** Rust scan/category.rs의 FileCategory::as_str()와 같은 값. */
@@ -195,6 +204,8 @@ export interface RecFile {
   modified: number | null;
   category: FileCategory;
   caution: Caution | null;
+  /** 지울 수 없는 이유(경로 규칙으로 미리 본 것). */
+  block?: BlockReason;
 }
 
 export interface RecList {
@@ -252,6 +263,8 @@ export interface TempFile {
   modified: number | null;
   category: FileCategory;
   caution: Caution | null;
+  /** 지울 수 없는 이유(경로 규칙으로 미리 본 것). */
+  block?: BlockReason;
 }
 
 export interface LocationReport {

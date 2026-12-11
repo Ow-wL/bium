@@ -5,6 +5,7 @@
 
 use super::category::FileCategory;
 use super::{NodeId, NodeKind, ScanTree, SkipReason, is_cloud_not_local};
+use crate::delete::BlockReason;
 use serde::Serialize;
 
 /// 한 번에 돌려주는 최대 항목 수. 이보다 크게 요청하면 잘라서 준다.
@@ -23,6 +24,9 @@ pub struct NodeInfo {
     pub cloud_not_local: bool,
     /// 파일 종류(F-VIZ-4). 파일만 있고 폴더·링크는 `None`.
     pub category: Option<&'static str>,
+    /// 목록 행의 "지울 수 없음" 표시(설계 8장). 크기순 목록의 파일 행에만 채운다(최종 판정은 준비·실행 때).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<BlockReason>,
 }
 
 impl NodeInfo {
@@ -46,6 +50,7 @@ impl NodeInfo {
             incomplete: node.incomplete,
             cloud_not_local: is_cloud_not_local(node.attributes),
             category: (node.kind == NodeKind::File).then(|| FileCategory::of(&node.name).as_str()),
+            block: None,
         }
     }
 }

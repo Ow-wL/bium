@@ -11,7 +11,7 @@ pub use scan::bench;
 use scan::service::ScanService;
 use settings::SettingsStore;
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Emitter, Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -42,6 +42,16 @@ pub fn run() {
                 .ok();
             app.manage(SettingsStore::load(path));
 
+            // 목록 행의 삭제 표시(설계 8장)에 쓰는 보호 규칙은 설정 폴더도 보호한다. 폴더를 알려 주고,
+            // 처음 목록을 열 때 기다리지 않게 미리 읽어 둔다(디스크·레지스트리를 읽는다).
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                let service = Arc::clone(app.state::<Arc<ScanService>>().inner());
+                service.set_app_dir(dir);
+                std::thread::spawn(move || {
+                    let _ = service.mark_rules();
+                });
+            }
+
             // 창은 숨긴 채 시작하고 화면(main.tsx)이 첫 화면을 그린 뒤 보여 준다(테마 깜빡임 방지).
             // 화면 코드가 실패해 그 호출이 오지 않아도 창이 영영 안 뜨는 일이 없게, 잠시 뒤 여기서 보여 준다.
             if let Some(window) = app.get_webview_window("main") {
@@ -53,6 +63,15 @@ pub fn run() {
                 });
             }
             Ok(())
+        })
+        // 휴지통으로 옮기는 중에는 창 닫기를 막고 화면에 알린다(설계 8.1). 그래도 닫으려면 화면의 "지금 닫기".
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.state::<Arc<ScanService>>().hold_close()
+            {
+                api.prevent_close();
+                let _ = window.emit("delete-close-blocked", ());
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::start_scan,

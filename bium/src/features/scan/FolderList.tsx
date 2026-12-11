@@ -5,6 +5,7 @@ import type { NodeId, NodeInfo, ScanId } from "./api";
 import { listErrorKey } from "./messages";
 import { useChildPages } from "./useChildPages";
 import { FileIcon, FolderIcon, LinkIcon } from "../../components/icons";
+import { cannotCheckReason, RowCheck } from "../delete/CheckedBar";
 
 /** 행 높이(px). 모든 행이 같은 높이여야 스크롤 위치로 보이는 행을 계산할 수 있다. CSS의 --row-height와 같다. */
 const ROW_HEIGHT = 40;
@@ -31,6 +32,11 @@ interface FolderListProps {
   scrollRequest: ScrollRequest | null;
   /** 카드 맨 위에 둘 내용(선택 정보 줄). */
   toolbar?: React.ReactNode;
+  /** 삭제 결과가 반영될 때마다 바뀐다. 바뀌면 목록을 다시 받는다. */
+  epoch: number;
+  /** 휴지통으로 보낼 파일로 체크한 항목. */
+  checked: ReadonlyMap<NodeId, number>;
+  onToggleCheck: (item: NodeInfo) => void;
   onOpenFolder: (id: NodeId) => void;
   onSelect: (item: NodeInfo) => void;
 }
@@ -40,10 +46,21 @@ interface FolderListProps {
  * 항목이 수십만 개여도 화면에 보이는 행만 그린다(가상 스크롤).
  * 행을 누르면 선택하고(F-VIZ-5), 폴더 이름을 누르거나 행을 두 번 누르면 그 폴더로 들어간다.
  */
-export function FolderList({ scanId, folderId, highlight, scrollRequest, toolbar, onOpenFolder, onSelect }: FolderListProps) {
+export function FolderList({
+  scanId,
+  folderId,
+  highlight,
+  scrollRequest,
+  toolbar,
+  epoch,
+  checked,
+  onToggleCheck,
+  onOpenFolder,
+  onSelect,
+}: FolderListProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en";
-  const { header, error, ensureRows, rowAt } = useChildPages(scanId, folderId);
+  const { header, error, ensureRows, rowAt } = useChildPages(scanId, folderId, epoch);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -106,15 +123,26 @@ export function FolderList({ scanId, folderId, highlight, scrollRequest, toolbar
         onDoubleClick={() => item?.kind === "dir" && onOpenFolder(item.id)}
       >
         {item ? (
-          <RowContent
-            item={item}
-            parentSize={parent?.size ?? 0}
-            locale={locale}
-            onOpenFolder={onOpenFolder}
-            onSelect={onSelect}
-          />
+          <>
+            <RowCheck
+              name={item.name}
+              checked={checked.has(item.id)}
+              reason={cannotCheckReason(t, item.kind, item.block)}
+              onToggle={() => onToggleCheck(item)}
+            />
+            <RowContent
+              item={item}
+              parentSize={parent?.size ?? 0}
+              locale={locale}
+              onOpenFolder={onOpenFolder}
+              onSelect={onSelect}
+            />
+          </>
         ) : (
-          <span className="muted">{t("list.loading")}</span>
+          <>
+            <span />
+            <span className="muted">{t("list.loading")}</span>
+          </>
         )}
       </div>,
     );
@@ -129,6 +157,7 @@ export function FolderList({ scanId, folderId, highlight, scrollRequest, toolbar
       )}
 
       <div className="folder-row folder-row-head" role="row">
+        <span aria-hidden="true" />
         <span role="columnheader">
           {t("list.name")}
           {header && <span className="head-count"> · {t("list.itemCount", { n: formatNumber(total, locale) })}</span>}

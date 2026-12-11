@@ -24,7 +24,7 @@ export interface TreemapState {
  * 지금 폴더의 트리맵 데이터. 폴더가 바뀌면 이전 응답을 버리고 새로 요청한다.
  * effect마다 자기 `active` 값을 가지므로 A → B → A로 빨리 옮겨도 첫 A의 늦은 응답이 마지막 화면에 섞이지 않는다.
  */
-export function useTreemap(scanId: ScanId, folderId: NodeId | null): TreemapState {
+export function useTreemap(scanId: ScanId, folderId: NodeId | null, epoch = 0): TreemapState {
   const [state, setState] = useState<TreemapState>({ data: null, error: null });
 
   useEffect(() => {
@@ -36,7 +36,8 @@ export function useTreemap(scanId: ScanId, folderId: NodeId | null): TreemapStat
     return () => {
       active = false;
     };
-  }, [scanId, folderId]);
+    // epoch: 삭제 결과가 반영되면 다시 받는다.
+  }, [scanId, folderId, epoch]);
 
   return state;
 }

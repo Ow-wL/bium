@@ -38,6 +38,13 @@ export function UpdateBanner() {
           {state.total ? <progress value={state.downloaded} max={state.total} /> : <progress />}
         </div>
       );
+    case "waitingDelete":
+      return (
+        <div className="app-banner" role="status">
+          <span className="banner-text">{t("update.waitingDelete", { version: state.version })}</span>
+          <progress />
+        </div>
+      );
     case "installing":
       return (
         <div className="app-banner" role="status">

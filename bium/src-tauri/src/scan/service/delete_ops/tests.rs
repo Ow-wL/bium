@@ -408,6 +408,107 @@ fn an_old_ticket_does_not_release_a_newer_slot() {
     assert!(!f.service.status().deleting);
 }
 
+/// 가짜 규칙: `sub` 폴더를 Program Files처럼 보호한다.
+fn fake_rules(f: &Fixture) -> MarkRules {
+    use crate::delete::policy::{RootParts, Roots};
+    use crate::delete::sync::SyncRoots;
+    Context {
+        roots: Roots::new(RootParts {
+            program_files: vec![f.root.join("sub")],
+            ..RootParts::default()
+        }),
+        sync: SyncRoots::from_paths(Vec::new()).unwrap(),
+    }
+}
+
+fn row_blocks(f: &Fixture, folder: Option<NodeId>) -> Vec<(String, Option<BlockReason>)> {
+    f.service
+        .children_page(f.scan_id, folder, 0, 100)
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|item| (item.name, item.block))
+        .collect()
+}
+
+#[test]
+fn list_rows_carry_delete_marks_from_the_path_rules() {
+    let f = Fixture::new();
+    // 설정 폴더를 모르면(시험의 기본) 표시하지 않는다.
+    assert!(
+        row_blocks(&f, None)
+            .iter()
+            .all(|(_, block)| block.is_none())
+    );
+
+    f.service.set_app_dir(f.app_dir.clone());
+    assert!(f.service.mark_rules.set(fake_rules(&f)).is_ok());
+    // 폴더 행에는 표시하지 않고(화면이 종류로 막는다), 보호 경로 안의 파일은 이유를 붙인다.
+    assert_eq!(
+        row_blocks(&f, None),
+        [("big.bin".to_string(), None), ("sub".to_string(), None)]
+    );
+    let sub = f.node("sub");
+    assert_eq!(
+        row_blocks(&f, Some(sub)),
+        [(
+            "small.bin".to_string(),
+            Some(BlockReason::Protected(crate::delete::Protect::ProgramFiles))
+        )]
+    );
+    let large = f.service.large_files(f.scan_id, 10).unwrap();
+    let blocks: Vec<_> = large.items.iter().map(|i| i.block).collect();
+    assert_eq!(
+        blocks,
+        [
+            None,
+            Some(BlockReason::Protected(crate::delete::Protect::ProgramFiles))
+        ]
+    );
+
+    // 결과를 확인하지 못한 파일은 다시 스캔할 때까지 "확인 필요"로 표시한다.
+    let big = f.node("big.bin");
+    let view = f.prepare(&[node(big)]).unwrap();
+    let mut ticket = begin_delete(&f.service, f.scan_id, f.generation(), view.plan_id).unwrap();
+    ticket.finish(&batch(vec![(
+        0,
+        Status::NeedsCheck {
+            reason: CheckReason::ResultUnknown,
+            bin_path: None,
+        },
+    )]));
+    assert_eq!(row_blocks(&f, None)[0].1, Some(BlockReason::PendingCheck));
+}
+
+#[test]
+fn rules_that_failed_to_load_mark_every_file() {
+    // 규칙 읽기 실패는 서비스에 담아 두지 않으므로(다음 조회에서 다시 읽는다) 표시 규칙만 본다.
+    let f = Fixture::new();
+    let marker = Marker {
+        rules: None,
+        pending: &[],
+    };
+    assert_eq!(
+        marker.path(&f.root.join("big.bin"), false),
+        Some(BlockReason::ProtectedRootsUnavailable)
+    );
+}
+
+#[test]
+fn startup_log_status_is_remembered_after_the_first_ready() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ScanService::default();
+    // 다른 쪽이 기록을 쥐고 있으면 Busy이고, 기억하지 않는다.
+    let held = Journal::open(temp.path()).unwrap();
+    assert_eq!(service.startup_log_status(temp.path()), LogStatus::Busy);
+    drop(held);
+    let first = service.startup_log_status(temp.path());
+    assert!(matches!(first, LogStatus::Ready { .. }));
+    // 기억한 뒤에는 기록을 다시 열지 않는다(다른 쪽이 쥐고 있어도 같은 답).
+    let _held = Journal::open(temp.path()).unwrap();
+    assert_eq!(service.startup_log_status(temp.path()), first);
+}
+
 #[test]
 fn log_status_recovers_unfinished_items() {
     let temp = tempfile::tempdir().unwrap();
@@ -463,4 +564,30 @@ fn events_serialize_for_the_screen() {
             index: 1
         }
     );
+}
+
+#[test]
+fn closing_the_window_is_held_only_while_moving() {
+    let f = Fixture::new();
+    assert!(!f.service.hold_close(), "삭제하지 않을 때는 막지 않는다");
+    let big = f.node("big.bin");
+    let view = f.prepare(&[node(big)]).unwrap();
+    assert!(!f.service.hold_close(), "준비만 했을 때는 막지 않는다");
+
+    let mut ticket = begin_delete(&f.service, f.scan_id, f.generation(), view.plan_id).unwrap();
+    assert!(f.service.hold_close(), "옮기는 중에는 막는다");
+    assert!(f.service.hold_close(), "여러 번 닫아도 막는다");
+    ticket.finish(&batch(vec![(
+        0,
+        Status::Failed {
+            reason: FailReason::InUse,
+        },
+    )]));
+    drop(ticket);
+    assert!(!f.service.hold_close(), "끝난 뒤에는 막지 않는다");
+
+    // 다음 실행도 막는다.
+    let view = f.prepare(&[node(big)]).unwrap();
+    let _ticket = begin_delete(&f.service, f.scan_id, f.generation(), view.plan_id).unwrap();
+    assert!(f.service.hold_close());
 }

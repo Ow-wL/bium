@@ -539,7 +539,8 @@ progress::-webkit-progress-value {
 
 .folder-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 110px 180px 100px;
+  /* 첫 칸: 휴지통으로 보낼 파일 체크 상자(v0.5) */
+  grid-template-columns: 18px minmax(0, 1fr) 110px 180px 100px;
   align-items: center;
   gap: var(--space-4);
   padding: 0 var(--space-5);
@@ -555,7 +556,7 @@ progress::-webkit-progress-value {
   border-bottom: 1px solid var(--color-border);
 }
 
-.folder-row-head > span:not(:first-child) {
+.folder-row-head > span:nth-child(n + 3) {
   text-align: right;
 }
 
@@ -1303,6 +1304,15 @@ progress::-webkit-progress-value {
   text-align: right;
 }
 
+/* 체크 상자 칸이 있는 추천 목록(v0.5) */
+.rec-table.has-check .rec-row {
+  grid-template-columns: 18px minmax(0, 1fr) 130px 100px;
+}
+
+.rec-table.has-check .rec-row-head > span:nth-child(2) {
+  text-align: left;
+}
+
 .rec-rows {
   flex: 1 1 0;
   min-height: 0;
@@ -1498,4 +1508,218 @@ progress::-webkit-progress-value {
   margin: 0;
   font-size: var(--text-md);
   font-weight: var(--weight-strong);
+}
+
+/* ---------- 삭제(v0.5): 체크 상자, 체크한 파일 줄, 삭제 창, 기록 알림 ---------- */
+
+.row-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.row-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--color-primary);
+  cursor: pointer;
+}
+
+.row-check input:disabled {
+  cursor: not-allowed;
+  opacity: 0.35;
+}
+
+.checked-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-5);
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--color-border);
+  background-color: var(--color-accent-soft);
+  font-size: var(--text-sm);
+}
+
+.checked-count {
+  font-weight: var(--weight-strong);
+}
+
+.checked-actions {
+  margin-left: auto;
+  display: flex;
+  gap: var(--space-2);
+}
+
+.checked-actions .btn {
+  height: 32px;
+}
+
+.app-banner .banner-line {
+  display: block;
+}
+
+.delete-dialog {
+  width: min(860px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  padding: var(--space-5);
+  box-sizing: border-box;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-card);
+}
+
+.delete-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.delete-dialog::backdrop {
+  background-color: rgb(0 0 0 / 0.35);
+}
+
+.delete-dialog h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.delete-dialog p {
+  margin: 0;
+}
+
+.dialog-lead {
+  font-weight: var(--weight-strong);
+}
+
+.dialog-progress,
+.dialog-status progress {
+  width: 100%;
+}
+
+.dialog-status {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.dialog-table {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.dialog-rows {
+  min-height: 0;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+.dialog-result-rows {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.dialog-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px 90px;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 6px var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--text-sm);
+}
+
+.dialog-result-rows .dialog-row {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.dialog-row:last-child {
+  border-bottom: none;
+}
+
+.dialog-row-head {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--color-text-muted);
+}
+
+.dialog-row-head > span:not(:first-child) {
+  text-align: right;
+}
+
+.dialog-row.is-excluded {
+  color: var(--color-text-muted);
+}
+
+.dialog-row.is-alert {
+  background-color: var(--color-warning-bg);
+  box-shadow: inset 3px 0 0 var(--color-warning-border);
+}
+
+.dialog-path {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dialog-path-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* 지울 파일을 마지막으로 확인하는 곳이라 경로를 자르지 않고 줄바꿈해 전체를 보인다. */
+.dialog-path-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dialog-reason {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.dialog-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.dialog-counts .is-alert {
+  color: var(--color-warning-text);
+  font-weight: var(--weight-strong);
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.close-warning {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.close-warning p {
+  margin: 0;
 }

@@ -177,6 +177,58 @@ pub(in crate::scan) struct Pending {
     path: PathBuf,
 }
 
+/// 목록 행의 "지울 수 없음" 표시를 계산한다(설계 8장). 준비·실행과 같은 정책의 **경로 규칙**만 쓴다:
+/// 보호 경로, 동기화 폴더 경로, 클라우드 속성, 확인 필요 항목. 파일을 열지 않으므로 표시가 없어도
+/// 준비·실행 때 다시 막힐 수 있다(최종 판정은 그때다).
+/// 목록 표시에 쓰는 규칙(준비·실행과 같은 `Context`, 스캔 시작 폴더 없이).
+pub type MarkRules = Context;
+
+pub(in crate::scan) struct Marker<'a> {
+    /// 규칙을 읽지 못했으면 `None`. 그때는 준비도 막히므로 모든 파일을 같은 이유로 표시한다.
+    pub(in crate::scan) rules: Option<&'a Context>,
+    pub(in crate::scan) pending: &'a [Pending],
+}
+
+impl Marker<'_> {
+    pub(in crate::scan) fn path(&self, target: &Path, cloud: bool) -> Option<BlockReason> {
+        let Some(rules) = self.rules else {
+            return Some(BlockReason::ProtectedRootsUnavailable);
+        };
+        if let Err(reason) = rules.roots.check_one(target) {
+            return Some(reason);
+        }
+        // 실제 경로를 열지 않고 기록 경로만 본다(`CfGetSyncRootInfoByPath`는 준비 때 부른다).
+        if let Err(reason) = rules
+            .sync
+            .check(target, crate::delete::sync::CfState::NotUnder)
+        {
+            return Some(reason);
+        }
+        if cloud {
+            return Some(BlockReason::CloudFile);
+        }
+        // 이름 비교가 실패하면(알 수 없음) 막는 쪽으로 본다.
+        if self
+            .pending
+            .iter()
+            .any(|p| path::same_path(&p.path, target) != Some(false))
+        {
+            return Some(BlockReason::PendingCheck);
+        }
+        None
+    }
+
+    /// 트리의 파일 하나. 파일이 아니면 표시하지 않는다(화면이 종류로 막는다).
+    pub(in crate::scan) fn node(&self, tree: &ScanTree, id: NodeId) -> Option<BlockReason> {
+        let node = tree.node(id)?;
+        if node.kind != NodeKind::File {
+            return None;
+        }
+        let target = tree.path_of(id)?;
+        self.path(&target, crate::scan::is_cloud_not_local(node.attributes))
+    }
+}
+
 /// 실행 표. 실행 슬롯을 쥐고 있다: 어떤 길로 버려지든(시작 오류, 명령 취소, 스레드 생성 실패, 패닉)
 /// 버려질 때 슬롯을 푼다. 휴지통 호출을 시작한 뒤 결과를 반영하지 못하고 버려지면, 무엇을 옮겼는지 모르므로
 /// 결과를 "오래됨"으로 표시한다(다시 스캔 안내).
@@ -385,6 +437,14 @@ impl ScanService {
             }
             _ => false,
         }
+    }
+
+    /// 창을 닫으려 할 때 막을지 정한다. 휴지통으로 옮기는 중이면 막는다(`true`).
+    /// 화면은 이유를 보이고, 그래도 닫으려면 진행 창의 "지금 닫기"(창을 바로 없앤다)를 누른다.
+    /// 닫기 요청만으로는 통과시키지 않는다: 경고를 보기 전에 두 번 눌러 닫히지 않게(사용자가 고른 경우만 닫는다).
+    /// 준비 중에는 아무것도 옮기지 않으므로 막지 않는다.
+    pub fn hold_close(&self) -> bool {
+        matches!(self.lock().delete, Some(Slot::Executing { .. }))
     }
 }
 

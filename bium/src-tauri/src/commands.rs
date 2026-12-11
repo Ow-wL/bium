@@ -357,7 +357,8 @@ pub async fn get_delete_log_status(app: AppHandle) -> LogStatus {
             code: None,
         };
     };
-    tauri::async_runtime::spawn_blocking(move || service::log_status(&dir))
+    let service = app.state::<Arc<ScanService>>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.startup_log_status(&dir))
         .await
         .unwrap_or(LogStatus::Failed {
             recovered: 0,

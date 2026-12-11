@@ -8,9 +8,11 @@
     "core:window:allow-set-title",
     "core:window:allow-set-theme",
     "core:window:allow-show",
+    "core:window:allow-destroy",
     "os:allow-locale",
     "dialog:allow-open",
     "updater:allow-check",
-    "updater:allow-download-and-install"
+    "updater:allow-download",
+    "updater:allow-install"
   ]
 }
