@@ -239,7 +239,11 @@ impl Steps for ShellSteps<'_> {
     }
 
     fn observe(&mut self, item: &Approved, cleared: &Cleared, call: &Call) -> Observed {
-        observe(item, cleared, call, self.sid)
+        let observed = observe(item, cleared, call, self.sid);
+        // 시험 빌드에서만: VM 통합 테스트 로그에 판정 전 관찰을 남긴다(제품 빌드에는 없다).
+        #[cfg(test)]
+        eprintln!("관찰: {call:?} → {observed:?}");
+        observed
     }
 }
 
