@@ -130,6 +130,14 @@ pub struct Observed {
 }
 
 const S_OK: i32 = 0;
+/// `RecycleItem`이 문서에 적힌 반환값으로 "자식 항목은 따로 처리하지 말라"고 답한 것. GitHub VM(Windows
+/// 10.0.26100)에서 보통 파일 하나를 실제로 옮기고 이 값을 돌려줬다. `S_OK`와 같은 사후 확인을 모두 거친다.
+pub const COPYENGINE_S_DONT_PROCESS_CHILDREN: i32 = 0x0027_0008;
+
+/// 완료로 볼 수 있는 성공 코드. 나머지 성공 코드(보류·무시·처리 안 함 등)는 완료가 아닐 수 있다.
+fn completed(hr: i32) -> bool {
+    hr == S_OK || hr == COPYENGINE_S_DONT_PROCESS_CHILDREN
+}
 
 pub fn judge(observed: &Observed, approved: FileId) -> (Status, Batch) {
     let unknown = |bin_path| {
@@ -164,8 +172,8 @@ pub fn judge(observed: &Observed, approved: FileId) -> (Status, Batch) {
             Original::OtherFile | Original::Unreadable => unknown(None),
         };
     }
-    // `S_OK`가 아닌 성공 코드(보류·무시 등)는 완료가 아닐 수 있다.
-    if observed.hr != S_OK {
+    // 완료로 볼 수 없는 성공 코드(보류·무시 등).
+    if !completed(observed.hr) {
         return unknown(None);
     }
     match &observed.item {
@@ -320,7 +328,7 @@ mod tests {
     fn every_row_of_the_result_table() {
         use Original::*;
         let unknown = || stop(CheckReason::ResultUnknown, None);
-        let cases: Vec<(Observed, (Status, Batch))> = vec![
+        let mut cases: Vec<(Observed, (Status, Batch))> = vec![
             // S_OK + 검증된 항목 + 같은 ID + 원래 경로 없음/다른 파일 + 매핑 그대로 → Recycled
             (
                 observed(0, verified(ID), Gone, true),
@@ -373,6 +381,22 @@ mod tests {
             (observed(0x8027_0027, None, Unreadable, true), unknown()),
             (observed(0x8027_0027, None, OtherFile, true), unknown()),
         ];
+        // 완료 성공 코드 둘은 같은 표를 따른다: S_OK 줄을 0x00270008로 바꿔 한 번 더 확인한다.
+        let same: Vec<_> = cases
+            .iter()
+            .filter(|(o, _)| o.hr == S_OK)
+            .map(|(o, e)| {
+                let mut o = o.clone();
+                o.hr = COPYENGINE_S_DONT_PROCESS_CHILDREN;
+                (o, e.clone())
+            })
+            .collect();
+        assert!(same.len() >= 8, "S_OK 줄이 빠졌다");
+        cases.extend(same);
+        // 다른 성공 코드는 관찰이 모두 맞아도 확인 필요(PENDING, USER_IGNORED, NOT_HANDLED, S_FALSE).
+        for hr in [0x0027_000B, 0x0027_0005, 0x0027_0003, 1] {
+            cases.push((observed(hr, verified(ID), Gone, true), unknown()));
+        }
         for (input, expected) in cases {
             assert_eq!(judge(&input, ID), expected, "{input:?}");
         }
