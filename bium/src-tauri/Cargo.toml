@@ -1,6 +1,6 @@
 [package]
 name = "bium"
-version = "0.5.1"
+version = "0.5.2"
 description = "Windows disk cleaner"
 authors = ["Ow-wL"]
 license = "MIT"
