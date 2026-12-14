@@ -357,6 +357,7 @@ export const ko = {
       logFailed: "기록하지 못함",
       openBin: "휴지통 열기",
       openLog: "삭제 기록 열기",
+      restoreHint: "휴지통에서 복원한 파일은 원래 위치로 돌아가지만, 이 화면의 목록에는 다시 스캔해야 나타납니다.",
       close: "닫기",
       openFailed: "열지 못했습니다.",
       recovered: "지난 삭제 중 앱이 종료돼 확인이 필요한 항목 {{n}}개를 기록에 표시했습니다.",

@@ -357,6 +357,7 @@ export const en = {
       binPath: "In Recycle Bin: {{path}}",
       logFailed: "Not logged",
       openBin: "Open Recycle Bin",
+      restoreHint: "Files you restore from the Recycle Bin go back to their original location, but they appear in this list only after you scan again.",
       openLog: "Open deletion log",
       close: "Close",
       openFailed: "Could not open it.",

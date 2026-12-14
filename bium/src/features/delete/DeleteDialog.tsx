@@ -322,6 +322,8 @@ function Result({
           {t(`del.result.stopped.${stopped}`)}
         </p>
       )}
+      {/* 앱은 폴더 변화를 감시하지 않는다. 앱 밖(휴지통)에서 복원한 파일은 다시 스캔해야 목록에 돌아온다. */}
+      {recycled > 0 && <p className="muted">{t("del.result.restoreHint")}</p>}
       {others.length + excluded.length > 0 && (
         <div className="dialog-rows dialog-result-rows">
           {others.map((item) => (
