@@ -1078,12 +1078,15 @@ fn restore_listed(required: &[(&str, usize)], optional: &[(&str, usize)]) {
     }
 }
 
-/// 앞 시나리오(보통 파일, 사용 중, 바꿔치기에서 실패 뒤 옮겨진 뒤 항목)가 옮긴 항목을 되살린다.
+/// 앞 시나리오(보통 파일, 사용 중, 바꿔치기에서 실패 뒤 옮겨진 뒤 항목, 중복 정리)가 옮긴 항목을 되살린다.
 /// 휴지통 설정을 바꾸는 시나리오보다 먼저 돈다.
 #[test]
 #[ignore = "일회용 VM 전용(실제 휴지통)"]
 fn vm_restore_first_batch() {
-    restore_listed(&[("plain", 1), ("in-use", 2)], &[("swap", 2)]);
+    restore_listed(
+        &[("plain", 1), ("in-use", 2), ("dup", 2)],
+        &[("swap", 2), ("dup-rename", 2)],
+    );
 }
 
 /// 설정 시나리오에서 옮겨진 항목(경계값 파일, 정책 관측의 내부 호출)이 있으면 되살린다. 한도 초과 시나리오 전에 돈다.
@@ -1277,4 +1280,206 @@ fn vm_adding_to_an_overfull_bin_still_recycles() {
     }
     remember_for_restore("over-capacity", &last, &bin, id, &content);
     setting.restore();
+}
+
+// ───────────────────────── v0.6 중복 정리 ─────────────────────────
+
+/// 중복 파일 하나의 내용(200 KiB). 셋 다 같아야 한 그룹이 되고, 다른 시나리오의 파일과는 달라야 한다.
+fn dup_content(name: &str) -> Vec<u8> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let mut content = vec![0u8; 200 * 1024];
+    let head = format!("bium vm dup {name} {nanos}\n").into_bytes();
+    content[..head.len()].copy_from_slice(&head);
+    content
+}
+
+/// v0.6 설계 5장 3층: 중복 그룹 하나(파일 3개)를 앱 서비스 경로 전체로 정리한다(스캔 → 중복 찾기 → 준비 →
+/// 실행 → 중복 결과 반영). 남길 파일 핸들을 쥔 채 **같은 폴더**와 **같은 볼륨의 다른 폴더**의 파일을 옮긴다.
+#[test]
+#[ignore = "일회용 VM 전용(실제 휴지통)"]
+fn vm_dup_group_cleanup() {
+    use crate::scan::duplicates::MinSize;
+    use crate::scan::service::{DupRequest, DupStatus, run_duplicates_worker};
+
+    let w = work("dup");
+    let root = w.dir.join("scan");
+    let near = root.join("keep");
+    let other = root.join("other");
+    fs::create_dir_all(&near).unwrap();
+    fs::create_dir(&other).unwrap();
+    let content = dup_content("dup");
+    let keep = near.join("keep.bin");
+    let removes = [near.join("same-folder.bin"), other.join("other-folder.bin")];
+    for path in std::iter::once(&keep).chain(&removes) {
+        fs::write(path, &content).unwrap();
+    }
+    let keep_id = file_id(&keep).unwrap();
+    let ids: Vec<FileId> = removes.iter().map(|p| file_id(p).unwrap()).collect();
+
+    let service = Arc::new(ScanService::default());
+    let reservation = service.reserve().unwrap();
+    let scan_id = reservation.scan_id;
+    run_worker(&service, reservation, root.clone(), |_| {});
+    let found = service.reserve_duplicates(scan_id, MinSize::Kb100).unwrap();
+    let dup_id = found.dup_id;
+    run_duplicates_worker(&service, found, |_| {});
+    let rows = service.duplicate_files(dup_id, 0, 0, 10).unwrap().items;
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(rows.iter().all(|r| r.block.is_none()), "{rows:?}");
+    let node = |name: &str| rows.iter().find(|r| r.name == name).unwrap().id;
+    let request = DupRequest {
+        dup_id,
+        keep: node("keep.bin"),
+        remove: vec![node("same-folder.bin"), node("other-folder.bin")],
+    };
+    let generation = service.status().generation;
+    let view = service
+        .prepare_dup_delete(&w.app, scan_id, generation, &request)
+        .unwrap();
+    assert_eq!(view.ready_count, 2, "{view:?}");
+    assert_eq!(
+        serde_json::to_value(&view.keep).unwrap()["verdict"],
+        "ready",
+        "{view:?}"
+    );
+
+    let ticket = begin_delete(&service, scan_id, generation, view.plan_id).unwrap();
+    let (journal, ctx, _) = open_for_delete(&w.app, &ticket).unwrap();
+    let events = Mutex::new(Vec::new());
+    run_delete_worker(ticket, ctx, journal, |e| events.lock().unwrap().push(e));
+    let events = events.into_inner().unwrap();
+    let Some(DeleteEvent::Finished { result, .. }) = events.last() else {
+        panic!("끝 이벤트가 없다: {events:?}");
+    };
+    eprintln!("결과: {result:?}");
+    assert_eq!(result.stopped, None);
+    assert_eq!(result.keep_after, None);
+    for (i, path) in removes.iter().enumerate() {
+        let bin = assert_recycled(&result.items[i].status, path, ids[i]);
+        remember_for_restore("dup", path, &bin, ids[i], &content);
+    }
+    // 남길 파일은 경로·파일 ID·내용이 그대로다.
+    assert_eq!(file_id(&keep), Some(keep_id), "남길 파일 ID");
+    assert_eq!(fs::read(&keep).unwrap(), content, "남길 파일 내용");
+
+    // 기록: 항목마다 intent·outcome 한 쌍, intent에 남길 파일(경로·파일 ID).
+    let lines = journal_lines(&w.app);
+    let intents: Vec<&Value> = lines.iter().filter(|v| v["phase"] == "intent").collect();
+    assert_eq!(intents.len(), 2, "{lines:?}");
+    for intent in intents {
+        assert_eq!(
+            Path::new(intent["keep"]["path"].as_str().unwrap()),
+            keep.as_path()
+        );
+        assert_eq!(intent["keep"]["fileId"], id_text(keep_id));
+    }
+    let mut phases = phases(&w.app);
+    phases.sort();
+    assert_eq!(phases, ["intent:0", "intent:1", "outcome:0", "outcome:1"]);
+
+    // 중복 결과 반영: 파일이 하나만 남은 그룹은 사라지고, 새 작업 번호로 바뀐다.
+    match service.duplicate_status(scan_id) {
+        DupStatus::Done { summary } => {
+            assert_ne!(summary.dup_id, dup_id);
+            assert_eq!(summary.group_count, 0, "{summary:?}");
+        }
+        other => panic!("중복 결과가 갱신되지 않았다: {other:?}"),
+    }
+}
+
+/// v0.6 설계 5장 3층: 첫 이동 뒤(다음 항목의 남길 파일 확인 전) 남길 파일의 상위 폴더 이름을 바꾼다.
+/// 먼저 바꾸기가 실제로 됐는지 본다. 남길 파일을 쥔 핸들 때문에 Windows가 거절할 수 있다(사용자 PC에서는 거절됨).
+/// - 됐으면: 둘째 항목은 남길 파일 확인 실패(`KeepFailed`)로 부르지 않고 멈춘다.
+/// - 거절됐으면: 그 사실을 남기고, 둘 다 옮겨지며 남길 파일은 그대로다.
+#[test]
+#[ignore = "일회용 VM 전용(실제 휴지통)"]
+fn vm_dup_keep_parent_renamed_after_first_move() {
+    let w = work("dup-rename");
+    let keep_dir = w.dir.join("keep");
+    let moved_dir = w.dir.join("keep-renamed");
+    let other = w.dir.join("other");
+    fs::create_dir(&keep_dir).unwrap();
+    fs::create_dir(&other).unwrap();
+    let content = dup_content("dup-rename");
+    let keep = keep_dir.join("keep.bin");
+    let removes = [other.join("a.bin"), other.join("b.bin")];
+    for path in std::iter::once(&keep).chain(&removes) {
+        fs::write(path, &content).unwrap();
+    }
+    let keep_id = file_id(&keep).unwrap();
+    let ids: Vec<FileId> = removes.iter().map(|p| file_id(p).unwrap()).collect();
+    let spec = KeepSpec {
+        path: keep.clone(),
+        snapshot: crate::delete::snapshot::take(&keep).expect("스냅샷"),
+        hash: *blake3::hash(&content).as_bytes(),
+    };
+    let items: Vec<Approved> = removes
+        .iter()
+        .enumerate()
+        .map(|(i, p)| approve(i as u32, p))
+        .collect();
+
+    let ctx = Context::load(&w.app, None).expect("보호 규칙");
+    let (mut journal, _) = Journal::open(&w.app).expect("기록");
+    let mut calls = Vec::new();
+    let mut renamed: Option<std::io::Result<()>> = None;
+    let result = execute_with(
+        &items,
+        Some(&spec),
+        &ctx,
+        &mut journal,
+        &AtomicBool::new(false),
+        |index, _| {
+            if index == 0 {
+                renamed = Some(fs::rename(&keep_dir, &moved_dir));
+            }
+        },
+        &mut |item| calls.push(item.seq),
+    )
+    .expect("시작");
+    drop(journal);
+    eprintln!("결과: {result:?}");
+    let renamed = renamed.expect("첫 항목 뒤 훅이 불리지 않았다");
+    eprintln!("상위 폴더 이름 바꾸기: {renamed:?}");
+
+    let bin = assert_recycled(&result.items[0].status, &removes[0], ids[0]);
+    remember_for_restore("dup-rename", &removes[0], &bin, ids[0], &content);
+    match renamed {
+        Ok(()) => {
+            assert_eq!(calls, [0], "바뀐 뒤에는 부르지 않아야 한다");
+            assert!(
+                matches!(result.items[1].status, Status::KeepFailed { .. }),
+                "{:?}",
+                result.items[1].status
+            );
+            assert_eq!(result.stopped, Some(Stopped::KeepFailed));
+            assert_eq!(
+                file_id(&removes[1]),
+                Some(ids[1]),
+                "부르지 않은 파일은 그대로"
+            );
+            let kept = moved_dir.join("keep.bin");
+            assert_eq!(file_id(&kept), Some(keep_id));
+            assert_eq!(fs::read(&kept).unwrap(), content);
+        }
+        Err(e) => {
+            eprintln!(
+                "Windows가 열린 하위 파일 때문에 바꾸기를 거절했다(os error {:?})",
+                e.raw_os_error()
+            );
+            assert_eq!(calls, [0, 1]);
+            assert_eq!(result.stopped, None);
+            assert_eq!(result.keep_after, None);
+            let bin = assert_recycled(&result.items[1].status, &removes[1], ids[1]);
+            remember_for_restore("dup-rename", &removes[1], &bin, ids[1], &content);
+            assert_eq!(file_id(&keep), Some(keep_id));
+            assert_eq!(fs::read(&keep).unwrap(), content);
+        }
+    }
+    let mut phases = phases(&w.app);
+    phases.sort();
+    assert_eq!(phases, ["intent:0", "intent:1", "outcome:0", "outcome:1"]);
 }

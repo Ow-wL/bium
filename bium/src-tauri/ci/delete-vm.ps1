@@ -38,6 +38,9 @@ $order = @(
   'vm_alias_drive_is_blocked_before_the_shell',
   'vm_target_swapped_before_the_shell_call',
   'vm_parent_swapped_for_a_junction_before_the_shell_call',
+  # v0.6 중복 정리: 남길 파일 핸들을 쥔 채 옮기기, 첫 이동 뒤 남길 파일의 상위 폴더 이름 바꾸기.
+  'vm_dup_group_cleanup',
+  'vm_dup_keep_parent_renamed_after_first_move',
   # 앞 두 시나리오가 옮긴 항목을 되살린다. 휴지통 설정을 바꾸는 시나리오보다 먼저 한다(한도를 줄이면 오래된 항목이 비워질 수 있다).
   'vm_restore_first_batch',
   'vm_nuke_on_delete_is_blocked_before_the_shell',
