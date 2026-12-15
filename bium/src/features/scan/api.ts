@@ -386,6 +386,8 @@ export interface DupFileRow {
   hardLink: boolean;
   /** 같은 파일을 가리키는 이 스캔 안의 다른 경로 수. */
   otherPaths: number;
+  /** 지울 수 없는 이유(경로 규칙). 남길 파일도 같은 규칙을 따른다(v0.6 D6). */
+  block?: BlockReason;
 }
 
 export interface DupFilePage {

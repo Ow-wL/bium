@@ -42,6 +42,13 @@ export type ChangeReason =
   | "path";
 
 export type FailReason = { kind: string; code?: number };
+
+/** 중복 정리에서 남길 파일을 확인하지 못한 이유(Rust delete::keep::KeepReason). */
+export type KeepReason =
+  | { kind: "changed"; detail: ChangeReason }
+  | { kind: "contentDiffers" | "inUse" | "moved" }
+  | { kind: "unreadable"; detail: number }
+  | { kind: "notEligible"; detail: BlockReason };
 export type CheckReason = "wrongFileRecycled" | "resultUnknown" | "failedButGone";
 
 /** 항목 하나의 최종 상태(Rust delete::outcome::Status). */
@@ -51,7 +58,9 @@ export type ItemStatus =
   | { status: "changed"; reason: ChangeReason }
   | { status: "failed"; reason: FailReason }
   | { status: "needsCheck"; reason: CheckReason; binPath: string | null }
-  | { status: "notAttempted" };
+  | { status: "notAttempted" }
+  /** 중복 정리에서 남길 파일을 확인하지 못해 부르지 않았다(파일은 그대로). */
+  | { status: "keepFailed"; reason: KeepReason };
 
 export type ItemResult = ItemStatus & {
   /** 계획 안의 순번(PlanVerdict ready의 seq와 같다). */
@@ -60,11 +69,13 @@ export type ItemResult = ItemStatus & {
   logFailed: boolean;
 };
 
-export type Stopped = "needsCheck" | "logFailed" | "cancelled";
+export type Stopped = "needsCheck" | "logFailed" | "cancelled" | "keepFailed";
 
 export interface BatchResult {
   items: ItemResult[];
   stopped: Stopped | null;
+  /** 중복 정리: 마지막으로 옮긴 뒤 남길 파일을 확인하지 못했다(사용자가 직접 확인해야 한다). */
+  keepAfter: KeepReason | null;
 }
 
 export type PlanVerdict =
@@ -72,7 +83,9 @@ export type PlanVerdict =
   | { verdict: "blocked"; reason: BlockReason }
   | { verdict: "changed"; reason: ChangeReason }
   /** 같은 파일을 가리키는 다른 대상과 합쳤다. */
-  | { verdict: "duplicate"; seq: number };
+  | { verdict: "duplicate"; seq: number }
+  /** 옮길 수 있지만 남길 파일을 쓸 수 없어 그룹 전체를 옮기지 않는다. */
+  | { verdict: "keepBlocked" };
 
 export type PlanItem = PlanVerdict & {
   /** 보낸 대상 목록에서의 순서. */
@@ -83,12 +96,28 @@ export type PlanItem = PlanVerdict & {
   modified: number | null;
 };
 
+/** 중복 정리의 남길 파일. ready가 아니면 그룹 전체를 옮기지 않는다. */
+export type KeepView = (
+  | { verdict: "ready" }
+  | { verdict: "blocked"; reason: BlockReason }
+  | { verdict: "changed"; reason: ChangeReason }
+) & { path: string; size: number; modified: number | null };
+
 export interface PlanView {
   planId: number;
   items: PlanItem[];
   readyCount: number;
   /** 옮길 파일의 논리 크기 합계. */
   readySize: number;
+  /** 중복 정리의 남길 파일. 다른 목록의 삭제는 null. */
+  keep: KeepView | null;
+}
+
+/** 중복 그룹 하나의 정리 요청(v0.6 설계 2장). 파일은 화면 순번이 아니라 항목 ID로 가리킨다. */
+export interface DupRequest {
+  dupId: number;
+  keep: NodeId;
+  remove: NodeId[];
 }
 
 /** 준비·실행을 시작하지 못한 이유(Rust DeleteError). */
@@ -120,6 +149,11 @@ export const MAX_TARGETS = 10_000;
 /** 대상을 판정하고 계획 하나를 저장한다(설계 2.1). 디스크를 읽어 시간이 걸릴 수 있다. */
 export function prepareDelete(scanId: ScanId, generation: number, targets: Target[]): Promise<PlanView> {
   return invoke<PlanView>("delete_prepare", { scanId, generation, targets });
+}
+
+/** 중복 그룹 하나의 정리를 준비한다. 남길 파일을 쓸 수 없으면 계획을 저장하지 않는다(keep에 이유). */
+export function prepareDupDelete(scanId: ScanId, generation: number, request: DupRequest): Promise<PlanView> {
+  return invoke<PlanView>("delete_prepare_duplicates", { scanId, generation, request });
 }
 
 /** 계획을 실행한다(설계 2.2). 진행·끝은 이 호출만을 위한 새 채널로 온다. */

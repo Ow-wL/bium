@@ -1,7 +1,7 @@
 // Rust가 보내는 삭제 판정·결과의 종류 → 화면 문장. 모르는 종류는 공통 문구로 보여 준다.
 // 종류 목록을 상수로 두어, 번역 키 이름이 틀리면 컴파일 오류가 나게 한다.
 import type { TFunction } from "i18next";
-import type { BlockReason, ChangeReason, CheckReason, DeleteError, FailReason, ItemStatus, Protect } from "./api";
+import type { BlockReason, ChangeReason, CheckReason, DeleteError, FailReason, ItemStatus, KeepReason, Protect } from "./api";
 
 const BLOCK_KINDS = [
   "protectedRootsUnavailable",
@@ -106,6 +106,26 @@ export function checkText(t: TFunction, reason: CheckReason): string {
   return isOneOf(CHECK_REASONS, reason) ? t(`del.check.${reason}`) : t("del.check.resultUnknown");
 }
 
+/** 남길 파일을 확인하지 못한 이유. */
+export function keepText(t: TFunction, reason: KeepReason): string {
+  switch (reason.kind) {
+    case "changed":
+      return t("del.keep.reasons.changed", { what: changeText(t, reason.detail) });
+    case "contentDiffers":
+      return t("del.keep.reasons.contentDiffers");
+    case "inUse":
+      return t("del.keep.reasons.inUse");
+    case "moved":
+      return t("del.keep.reasons.moved");
+    case "unreadable":
+      return t("del.keep.reasons.unreadable", { code: formatCode(reason.detail) });
+    case "notEligible":
+      return t("del.keep.reasons.notEligible", { why: blockText(t, reason.detail) });
+    default:
+      return t("del.keep.reasons.other");
+  }
+}
+
 /** 결과 창의 항목별 사유(보냄은 빈 문자열). */
 export function statusText(t: TFunction, item: ItemStatus): string {
   switch (item.status) {
@@ -121,6 +141,8 @@ export function statusText(t: TFunction, item: ItemStatus): string {
       return checkText(t, item.reason);
     case "notAttempted":
       return t("del.status.notAttempted");
+    case "keepFailed":
+      return `${keepText(t, item.reason)} ${t("del.fail.kept")}`;
   }
 }
 

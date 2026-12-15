@@ -280,7 +280,16 @@ export const en = {
     otherPaths: "{{n}} more paths",
     otherPathsHelp: "{{n}} other paths in this scan point to the same file (hard links), so it was counted once.",
     readOnlyNote:
-      "Duplicates are only shown; this version does not delete files. Wasted space is logical size and may differ from the space actually freed. Only the main content (data stream) of files is compared.",
+      "Clean up one group at a time: choose the file to keep, then only the files you check go to the Recycle Bin (nothing is selected by default). Wasted space is logical size and may differ from the space actually freed. Only the main content (data stream) of files is compared.",
+    pick: {
+      keepColumn: "Keep",
+      removeColumn: "Delete",
+      keepLabel: "Keep this file: {{name}}",
+      keepFirst: "Choose the file to keep first.",
+      isKeep: "This is the file to keep.",
+      barLabel: "Duplicate cleanup selection",
+      summary: "Keep: {{name}} · {{n}} files to the Recycle Bin · {{size}}",
+    },
     errors: {
       alreadyRunning: "Another task (scan, location measurement, or duplicate search) is running. Try again when it finishes.",
       staleScan: "This result is no longer available. Scan again.",
@@ -321,6 +330,7 @@ export const en = {
         blocked: "Blocked",
         changed: "Changed",
         duplicate: "Same file (merged)",
+        keepBlocked: "Not sent",
       },
     },
     progress: {
@@ -348,12 +358,14 @@ export const en = {
         failed: "Failed",
         needsCheck: "Needs check",
         notAttempted: "Not attempted",
+        keepFailed: "File to keep not confirmed",
         excluded: "Excluded at confirmation",
       },
       stopped: {
         needsCheck: "Stopped because the result of a file could not be confirmed. Check the Recycle Bin and the original location yourself.",
         logFailed: "Stopped because the deletion log could not be written. Files already moved are in the Recycle Bin.",
         cancelled: "The remaining files were cancelled.",
+        keepFailed: "Stopped because the file to keep could not be confirmed.",
       },
       binPath: "In Recycle Bin: {{path}}",
       logFailed: "Not logged",
@@ -366,6 +378,27 @@ export const en = {
     },
     status: {
       notAttempted: "Not attempted because the batch stopped or was cancelled.",
+    },
+    keep: {
+      title: "File to keep",
+      notice:
+        "Right before moving, the file to keep is read again to confirm its content is the same; if it differs, nothing is moved. While moving, the file to keep is locked so other programs cannot change or delete it. Only the main data (content) of files is compared.",
+      blocked: "Nothing will be moved because this file cannot be kept: {{reason}}",
+      itemBlocked: "Not sent because the file to keep cannot be used.",
+      checking: "Reading the file to keep again to confirm it…",
+      kept: "Kept:",
+      stoppedNone: "Nothing was moved because the file to keep changed or could not be confirmed.",
+      stoppedAfter: "Stopped after moving {{n}} files because the file to keep could not be confirmed. Moved files are in the Recycle Bin.",
+      after: "The file to keep could not be confirmed after moving ({{reason}}). Check the Recycle Bin and the original location yourself.",
+      reasons: {
+        changed: "The file to keep changed: {{what}}",
+        contentDiffers: "The content of the file to keep differs from when it was searched.",
+        inUse: "Another program is writing to the file to keep, so it could not be locked.",
+        moved: "The file to keep is no longer at that path or became a different file.",
+        unreadable: "Could not read the file to keep (error code: {{code}}).",
+        notEligible: "The file can no longer be kept: {{why}}",
+        other: "Could not confirm the file to keep.",
+      },
     },
     block: {
       protected: "Protected location: {{what}}",

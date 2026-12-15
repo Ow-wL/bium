@@ -6,10 +6,12 @@ import {
   cancelDelete,
   executeDelete,
   prepareDelete,
+  prepareDupDelete,
   toDeleteError,
   type BatchResult,
   type DeleteError,
   type DeleteEvent,
+  type DupRequest,
   type ItemResult,
   type PlanView,
   type Target,
@@ -62,6 +64,8 @@ export interface DeleteFlowApi {
   /** 옮기는 중에 창을 닫으려 해서 Rust가 한 번 막았다(다시 닫으면 닫힌다). */
   closeWarned: boolean;
   request: (targets: Target[]) => void;
+  /** 중복 그룹 하나의 정리(v0.6). 확인 창부터는 같은 흐름이다. */
+  requestDup: (request: DupRequest) => void;
   execute: () => void;
   cancel: () => void;
   close: () => void;
@@ -166,20 +170,30 @@ export function useDeleteFlow(
     [syncStatus],
   );
 
-  const request = useCallback(
-    (targets: Target[]) => {
+  const prepareWith = useCallback(
+    (call: (generation: number) => Promise<PlanView>) => {
       setFlow({ phase: "preparing" });
       const prepare = async () => {
         // 아직 세대를 모르면(첫 조회 전) 지금 세대를 처음 아는 값으로 쓴다.
         const generation = generationRef.current ?? (await getScanStatus()).generation;
         generationRef.current ??= generation;
-        return prepareDelete(scanId, generation, targets);
+        return call(generation);
       };
       prepare()
         .then((plan) => setFlow({ phase: "confirm", plan }))
         .catch(fail);
     },
-    [scanId, syncStatus, fail],
+    [fail],
+  );
+
+  const request = useCallback(
+    (targets: Target[]) => prepareWith((generation) => prepareDelete(scanId, generation, targets)),
+    [scanId, prepareWith],
+  );
+
+  const requestDup = useCallback(
+    (dup: DupRequest) => prepareWith((generation) => prepareDupDelete(scanId, generation, dup)),
+    [scanId, prepareWith],
   );
 
   const execute = useCallback(() => {
@@ -263,7 +277,7 @@ export function useDeleteFlow(
     setRecovered(0);
   }, []);
 
-  return { flow, epoch, runs, outdated, recovered, closeWarned, request, execute, cancel, close };
+  return { flow, epoch, runs, outdated, recovered, closeWarned, request, requestDup, execute, cancel, close };
 }
 
 /** 스캔 결과 화면 안의 목록들이 삭제 흐름을 함께 쓴다. */

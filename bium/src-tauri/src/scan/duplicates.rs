@@ -14,6 +14,7 @@ use super::category::FileCategory;
 use super::recommend::Caution;
 use super::system_paths::{SystemDirs, is_within, same_path};
 use super::{NodeId, NodeKind, ScanTree, is_cloud_not_local};
+use crate::delete::BlockReason;
 use crate::delete::fileinfo::FileId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -918,6 +919,9 @@ pub struct DupFileRow {
     pub hard_link: bool,
     /// 같은 파일을 가리키는 이 스캔 안의 다른 경로 수.
     pub other_paths: u32,
+    /// "지울 수 없음" 표시(경로 규칙, v0.5 설계 8장). 서비스가 채운다. 남길 파일도 같은 규칙을 따른다(v0.6 D6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<BlockReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -993,6 +997,7 @@ pub fn file_page(
             caution: Caution::of(&f.path, f.attributes, dirs),
             hard_link: f.links > 1,
             other_paths: f.other_paths,
+            block: None,
         })
         .collect();
     DupFilePage {

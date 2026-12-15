@@ -1168,3 +1168,29 @@ fn a_keeper_check_failing_after_the_last_move_clears_the_result() {
     assert_eq!(f.dup_status(), DupStatus::Cleared);
     assert_eq!(f.root_size(), 20, "옮긴 파일은 트리에서 빠진다");
 }
+
+#[test]
+fn dup_file_rows_carry_the_path_rule_marks() {
+    let f = dup_fixture();
+    f.service.set_app_dir(f.app_dir.clone());
+    assert!(f.service.mark_rules.set(fake_rules(&f)).is_ok());
+    let b = f.root.join(r"dup\b.bin");
+    f.service.lock().pending.push(Pending {
+        id: f.file_id(r"dup\b.bin"),
+        path: b,
+    });
+    let page = f.service.duplicate_files(f.dup_id(), 0, 0, 10).unwrap();
+    let marks: Vec<(String, Option<BlockReason>)> = page
+        .items
+        .iter()
+        .map(|row| (row.name.clone(), row.block))
+        .collect();
+    assert_eq!(
+        marks,
+        vec![
+            ("a.bin".to_string(), None),
+            ("b.bin".to_string(), Some(BlockReason::PendingCheck)),
+            ("c.bin".to_string(), None),
+        ]
+    );
+}

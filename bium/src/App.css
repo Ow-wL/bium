@@ -1313,6 +1313,39 @@ progress::-webkit-progress-value {
   text-align: left;
 }
 
+/* 중복 정리: 남김(라디오)·삭제(체크) 두 칸(v0.6) */
+.rec-table.has-pick .rec-row {
+  grid-template-columns: 36px 36px minmax(0, 1fr) 130px 100px;
+}
+
+.rec-table.has-pick .rec-row-head > span:nth-child(-n + 3) {
+  text-align: left;
+}
+
+/* 확인 창의 남길 파일 */
+.keep-box {
+  margin: var(--space-3) 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.keep-box.is-alert {
+  border-color: var(--color-warning-border);
+  background-color: var(--color-warning-bg);
+}
+
+.keep-box p {
+  margin: 0;
+}
+
+.keep-box-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
 .rec-rows {
   flex: 1 1 0;
   min-height: 0;

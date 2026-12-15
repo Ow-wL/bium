@@ -762,7 +762,7 @@ impl ScanService {
         })
     }
 
-    /// 한 그룹의 파일 목록을 페이지로.
+    /// 한 그룹의 파일 목록을 페이지로. 행마다 "지울 수 없음" 표시(경로 규칙)를 붙인다.
     pub fn duplicate_files(
         &self,
         dup_id: u64,
@@ -771,12 +771,32 @@ impl ScanService {
         limit: u32,
     ) -> Result<DupFilePage, DupError> {
         let dirs = self.system_dirs();
-        self.with_duplicates(dup_id, |groups| {
-            let found = groups.get(group as usize).ok_or(DupError::InvalidGroup)?;
-            Ok(duplicates::file_page(
-                dup_id, group, found, offset, limit, dirs,
-            ))
-        })
+        let rules = self.mark_rules();
+        let inner = self.lock();
+        if inner.running.is_some() {
+            return Err(DupError::StaleScan);
+        }
+        let (done, last) = match (&inner.dup_last, &inner.last) {
+            (Some(done), Some(last)) if done.dup_id == dup_id && done.scan_id == last.scan_id => {
+                (done, last)
+            }
+            _ => return Err(DupError::StaleScan),
+        };
+        let found = done
+            .groups
+            .get(group as usize)
+            .ok_or(DupError::InvalidGroup)?;
+        let mut page = duplicates::file_page(dup_id, group, found, offset, limit, dirs);
+        if let Some(rules) = rules {
+            let marker = delete_ops::Marker {
+                rules,
+                pending: &inner.pending,
+            };
+            for item in &mut page.items {
+                item.block = marker.node(&last.tree, item.id);
+            }
+        }
+        Ok(page)
     }
 
     /// `scan_id` 화면이 이어 보일 중복 찾기 결과.

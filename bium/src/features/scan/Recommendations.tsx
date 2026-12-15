@@ -52,6 +52,19 @@ export interface Row {
 }
 
 /**
+ * 중복 정리에서 행마다 "남길 파일" 라디오와 "휴지통으로" 체크 상자를 둔다(v0.6 설계 1장).
+ * 있으면 일반 체크 상자 칸 대신 이 두 칸을 그린다. 선택 상태는 부르는 쪽(중복 탭)이 가진다.
+ */
+export interface DupPick {
+  keepKey: string | null;
+  removeKeys: ReadonlySet<string>;
+  /** 남길 파일·지울 파일 어느 쪽으로도 고를 수 없는 이유(없으면 null). */
+  reason: (row: Row) => string | null;
+  onKeep: (row: Row) => void;
+  onToggleRemove: (row: Row) => void;
+}
+
+/**
  * 정리 추천 탭(F-REC-1 ~ 4). 위에는 임시 폴더·다운로드·휴지통 요약, 아래에는 고른 목록 하나.
  * 행을 고르면 "탐색기에서 위치 보기", 체크하면 휴지통으로 보낼 수 있다(v0.5, 기본은 선택 없음: F-REC-5).
  */
@@ -446,11 +459,17 @@ export function FileRows({
   summary,
   rows,
   emptyText,
+  pick,
+  bar,
 }: {
   explain: string;
   summary: React.ReactNode;
   rows: Row[];
   emptyText: string;
+  /** 중복 정리 모드(남길 파일 + 지울 파일). */
+  pick?: DupPick;
+  /** 선택 바 아래에 둘 줄(중복 정리의 선택 줄). */
+  bar?: React.ReactNode;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en";
@@ -460,7 +479,7 @@ export function FileRows({
   const selected = rows.find((row) => row.key === selectedKey) ?? null;
   const del = useDeleteFlowContext();
   // 체크 상자는 대상 ID가 있는 목록에서만(삭제 흐름이 있을 때만) 보인다.
-  const checkable = del !== null && rows.some((row) => row.target);
+  const checkable = !pick && del !== null && rows.some((row) => row.target);
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const checkedRows = rows.filter((row) => checked.has(row.key) && row.target);
   const checkedSize = checkedRows.reduce((sum, row) => sum + row.size, 0);
@@ -500,13 +519,19 @@ export function FileRows({
       e.preventDefault();
       void handleReveal(rows[index]);
     } else if (e.key === " ") {
-      // 스페이스: 고르고, 체크할 수 있는 목록이면 체크도 바꾼다.
+      // 스페이스: 고르고, 체크할 수 있는 목록이면 체크도 바꾼다(중복 정리에서는 "휴지통으로" 체크).
       e.preventDefault();
       select(rows[index].key);
       if (checkable) toggleCheck(rows[index]);
+      if (pick && canRemove(rows[index])) pick.onToggleRemove(rows[index]);
     }
   }
   const focusKey = selected?.key ?? rows[0]?.key;
+
+  /** 중복 정리: 남길 파일을 먼저 골라야 하고, 남길 파일 자신은 지울 수 없다. */
+  function canRemove(row: Row): boolean {
+    return !!pick && pick.reason(row) === null && pick.keepKey !== null && pick.keepKey !== row.key;
+  }
 
   async function handleReveal(row: Row) {
     if (!row.reveal) return;
@@ -569,12 +594,19 @@ export function FileRows({
           onSend={() => del.request(checkedRows.flatMap((row) => (row.target ? [row.target] : [])))}
         />
       )}
+      {bar}
       {rows.length === 0 ? (
         <p className="rec-message muted">{emptyText}</p>
       ) : (
-        <div className={`rec-table${checkable ? " has-check" : ""}`}>
+        <div className={`rec-table${checkable ? " has-check" : ""}${pick ? " has-pick" : ""}`}>
           <div className="rec-row rec-row-head" aria-hidden="true">
             {checkable && <span />}
+            {pick && (
+              <>
+                <span>{t("dup.pick.keepColumn")}</span>
+                <span>{t("dup.pick.removeColumn")}</span>
+              </>
+            )}
             <span>{t("rec.columns.name")}</span>
             <span>{t("rec.columns.modified")}</span>
             <span>{t("rec.columns.size")}</span>
@@ -603,6 +635,7 @@ export function FileRows({
                     onToggle={() => toggleCheck(row)}
                   />
                 )}
+                {pick && <PickCells row={row} pick={pick} canRemove={canRemove(row)} />}
                 <span className="rec-name">
                   <span className="rec-name-line">
                     <span className={`swatch cat-${row.category}`} aria-hidden="true" />
@@ -633,6 +666,45 @@ export function FileRows({
           </div>
         </div>
       )}
+    </>
+  );
+}
+
+/** 중복 정리의 두 칸: 남길 파일(라디오)과 휴지통으로(체크 상자). 막힌 행은 둘 다 끄고 이유를 알린다. */
+function PickCells({ row, pick, canRemove }: { row: Row; pick: DupPick; canRemove: boolean }) {
+  const { t } = useTranslation();
+  const reason = pick.reason(row);
+  const why = reason ? t("del.cannotSelect", { reason }) : undefined;
+  const isKeep = pick.keepKey === row.key;
+  const removeWhy = why ?? (isKeep ? t("dup.pick.isKeep") : pick.keepKey === null ? t("dup.pick.keepFirst") : undefined);
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+  return (
+    <>
+      <span className="row-check" title={why}>
+        <input
+          type="radio"
+          name="dup-keep"
+          checked={isKeep}
+          disabled={reason !== null}
+          aria-label={why ? `${t("dup.pick.keepLabel", { name: row.name })}. ${why}` : t("dup.pick.keepLabel", { name: row.name })}
+          onClick={stop}
+          onDoubleClick={stop}
+          onChange={() => pick.onKeep(row)}
+        />
+      </span>
+      <span className="row-check" title={removeWhy}>
+        <input
+          type="checkbox"
+          checked={pick.removeKeys.has(row.key)}
+          disabled={!canRemove}
+          aria-label={
+            removeWhy ? `${t("del.checkLabel", { name: row.name })}. ${removeWhy}` : t("del.checkLabel", { name: row.name })
+          }
+          onClick={stop}
+          onDoubleClick={stop}
+          onChange={() => pick.onToggleRemove(row)}
+        />
+      </span>
     </>
   );
 }

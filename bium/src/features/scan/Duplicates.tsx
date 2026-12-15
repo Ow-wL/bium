@@ -18,7 +18,9 @@ import {
   type MinSize,
   type ScanId,
 } from "./api";
-import { FileRows, type Row } from "./Recommendations";
+import { FileRows, type DupPick, type Row } from "./Recommendations";
+import { useDeleteFlowContext } from "../delete/useDeleteFlow";
+import { blockText } from "../delete/messages";
 
 /** 그룹 목록을 한 번에 가져오는 수. "더 보기"로 이어서 가져온다. */
 const GROUP_PAGE = 200;
@@ -410,7 +412,8 @@ function DupResults({ scanId, summary }: { scanId: ScanId; summary: DupSummary }
               {t("dup.filesTitle")}
             </h3>
           </div>
-          <DupFiles key={group.index} scanId={scanId} dupId={dupId} group={group} />
+          {/* 선택(남길 파일·체크)은 그룹이나 결과(dupId)가 바뀌면 새로 시작한다(v0.6 설계 1장). */}
+          <DupFiles key={`${dupId}:${group.index}`} scanId={scanId} dupId={dupId} group={group} />
         </section>
       )}
     </>
@@ -428,9 +431,14 @@ function DupFiles({ scanId, dupId, group }: { scanId: ScanId; dupId: number; gro
   const [state, setState] = useState<FilesState>({ status: "loading", rows: [] });
   const aliveRef = useRef(true);
 
+  const del = useDeleteFlowContext();
+  const [keepKey, setKeepKey] = useState<string | null>(null);
+  const [removeKeys, setRemoveKeys] = useState<ReadonlySet<string>>(new Set());
+
   function toRow(f: DupFileRow): Row {
     return {
       key: String(f.id),
+      block: f.hardLink ? { kind: "hardLinked" } : f.block,
       name: f.name,
       folder: f.folder,
       size: group.size,
@@ -516,7 +524,86 @@ function DupFiles({ scanId, dupId, group }: { scanId: ScanId; dupId: number; gro
       </button>
     </>
   ) : null;
-  return <FileRows explain={explain} summary={summary} rows={rows} emptyText={t("rec.empty")} />;
+  const pick: DupPick | undefined = del
+    ? {
+        keepKey,
+        removeKeys,
+        reason: (row) => (row.block ? blockText(t, row.block) : null),
+        onKeep: (row) => {
+          // 남길 파일을 바꾸면 체크를 모두 푼다(설계 D1).
+          setKeepKey(row.key);
+          setRemoveKeys(new Set());
+        },
+        onToggleRemove: (row) =>
+          setRemoveKeys((prev) => {
+            const next = new Set(prev);
+            if (next.has(row.key)) next.delete(row.key);
+            else next.add(row.key);
+            return next;
+          }),
+      }
+    : undefined;
+  const keepRow = rows.find((row) => row.key === keepKey) ?? null;
+  const bar = del && (
+    <DupBar
+      keepName={keepRow?.name ?? null}
+      count={removeKeys.size}
+      size={removeKeys.size * group.size}
+      busy={del.flow.phase !== "idle"}
+      onClear={() => {
+        setKeepKey(null);
+        setRemoveKeys(new Set());
+      }}
+      onSend={() =>
+        keepKey !== null &&
+        del.requestDup({ dupId, keep: Number(keepKey), remove: [...removeKeys].map(Number) })
+      }
+    />
+  );
+  return (
+    <FileRows explain={explain} summary={summary} rows={rows} emptyText={t("rec.empty")} pick={pick} bar={bar} />
+  );
+}
+
+/** 중복 정리의 선택 줄: "남길 파일: 이름 · 지울 파일 M개 · 크기" + 선택 해제 + 휴지통으로 보내기. */
+function DupBar({
+  keepName,
+  count,
+  size,
+  busy,
+  onClear,
+  onSend,
+}: {
+  keepName: string | null;
+  count: number;
+  size: number;
+  busy: boolean;
+  onClear: () => void;
+  onSend: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? "en";
+  return (
+    <div className="checked-bar" role="region" aria-label={t("dup.pick.barLabel")}>
+      <span className="checked-count">
+        {keepName === null
+          ? t("dup.pick.keepFirst")
+          : t("dup.pick.summary", {
+              name: keepName,
+              n: formatNumber(count, locale),
+              size: formatBytes(size, locale),
+            })}
+      </span>
+      <div className="checked-actions">
+        <button type="button" className="btn" onClick={onClear} disabled={busy || keepName === null}>
+          {t("del.bar.clear")}
+        </button>
+        <button type="button" className="btn btn-primary" onClick={onSend} disabled={busy || keepName === null || count === 0}>
+          {t("del.bar.send")}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 const DUP_ERROR_KEYS = {

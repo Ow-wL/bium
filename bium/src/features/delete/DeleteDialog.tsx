@@ -4,8 +4,16 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { TFunction } from "i18next";
 import { formatBytes, formatNumber } from "../../lib/format";
 import { openLocation } from "../scan/api";
-import { openDeleteLog, type ItemResult, type ItemStatus, type PlanItem, type PlanView } from "./api";
-import { blockText, changeText, deleteErrorText, statusText } from "./messages";
+import {
+  openDeleteLog,
+  type BatchResult,
+  type ItemResult,
+  type ItemStatus,
+  type KeepView,
+  type PlanItem,
+  type PlanView,
+} from "./api";
+import { blockText, changeText, deleteErrorText, keepText, statusText } from "./messages";
 import type { DeleteFlowApi, Flow } from "./useDeleteFlow";
 
 /**
@@ -58,7 +66,7 @@ function DialogBody({ api, flow }: { api: DeleteFlowApi; flow: Exclude<Flow, { p
     case "running":
       return <Progress flow={flow} recovered={api.recovered} closeWarned={api.closeWarned} onCancel={api.cancel} />;
     case "result":
-      return <Result plan={flow.plan} items={flow.result.items} stopped={flow.result.stopped} recovered={api.recovered} onClose={api.close} />;
+      return <Result plan={flow.plan} result={flow.result} recovered={api.recovered} onClose={api.close} />;
     case "error":
       return (
         <>
@@ -140,6 +148,7 @@ function Confirm({ plan, onSend, onCancel }: { plan: PlanView; onSend: () => voi
           : t("del.confirm.none")}
       </p>
       {excluded > 0 && <p className="muted">{t("del.confirm.excluded", { n: formatNumber(excluded, locale) })}</p>}
+      {plan.keep && <KeepBox keep={plan.keep} locale={locale} dateFormat={dateFormat} />}
       <div className="dialog-table" role="table" aria-label={t("del.confirm.title")}>
         <div className="dialog-row dialog-row-head" role="row">
           <span role="columnheader">{t("del.confirm.columns.path")}</span>
@@ -152,6 +161,7 @@ function Confirm({ plan, onSend, onCancel }: { plan: PlanView; onSend: () => voi
           ))}
         </div>
       </div>
+      {plan.keep?.verdict === "ready" && <p className="note">{t("del.keep.notice")}</p>}
       <p className="note">{t("del.confirm.notice")}</p>
       <div className="dialog-actions">
         <button type="button" className="btn" onClick={onCancel} autoFocus>
@@ -165,17 +175,48 @@ function Confirm({ plan, onSend, onCancel }: { plan: PlanView; onSend: () => voi
   );
 }
 
+/** 중복 정리의 남길 파일(확인 창 맨 위). 쓸 수 없으면 이유와 함께 아무것도 옮기지 않는다고 알린다. */
+function KeepBox({ keep, locale, dateFormat }: { keep: KeepView; locale: string; dateFormat: Intl.DateTimeFormat }) {
+  const { t } = useTranslation();
+  const reason =
+    keep.verdict === "blocked"
+      ? blockText(t, keep.reason)
+      : keep.verdict === "changed"
+        ? `${changeText(t, keep.reason)} ${t("del.change.rescan")}`
+        : null;
+  return (
+    <div className={`keep-box${reason ? " is-alert" : ""}`} role="group" aria-label={t("del.keep.title")}>
+      <p className="keep-box-head">
+        <span className="badge">{t("del.keep.title")}</span>
+        <span className="dialog-path-text" title={keep.path}>
+          {keep.path}
+        </span>
+      </p>
+      <p className="muted">
+        {keep.modified !== null ? dateFormat.format(keep.modified) : "—"} · {formatBytes(keep.size, locale)}
+      </p>
+      {reason && (
+        <p role="alert" className="notice">
+          {t("del.keep.blocked", { reason })}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** 확인 창에서 보내지 않기로 한 항목의 이유(보냄이면 `null`). */
 function planReason(t: TFunction, item: PlanItem): string | null {
   return item.verdict === "blocked"
     ? blockText(t, item.reason)
     : item.verdict === "changed"
       ? `${changeText(t, item.reason)} ${t("del.change.rescan")}`
-      : null;
+      : item.verdict === "keepBlocked"
+        ? t("del.keep.itemBlocked")
+        : null;
 }
 
 function isExcluded(item: PlanItem): boolean {
-  return item.verdict === "blocked" || item.verdict === "changed";
+  return item.verdict === "blocked" || item.verdict === "changed" || item.verdict === "keepBlocked";
 }
 
 function PlanRow({ item, locale, dateFormat }: { item: PlanItem; locale: string; dateFormat: Intl.DateTimeFormat }) {
@@ -231,6 +272,8 @@ function Progress({
         <p>
           {t("del.progress.count", { done: formatNumber(flow.done, locale), total: formatNumber(flow.total, locale) })}
         </p>
+        {/* 중복 정리: 첫 항목 전에 남길 파일 전체를 다시 읽는다(큰 파일이면 오래 걸린다, 취소 가능). */}
+        {flow.plan.keep && flow.done === 0 && <p className="muted">{t("del.keep.checking")}</p>}
         {current && (
           <p className="current-dir" title={current}>
             {current}
@@ -255,21 +298,28 @@ function Progress({
 
 // ---------- 결과 ----------
 
-const STATUS_ORDER: ItemStatus["status"][] = ["recycled", "needsCheck", "failed", "changed", "blocked", "notAttempted"];
+const STATUS_ORDER: ItemStatus["status"][] = [
+  "recycled",
+  "needsCheck",
+  "keepFailed",
+  "failed",
+  "changed",
+  "blocked",
+  "notAttempted",
+];
 
 function Result({
   plan,
-  items,
-  stopped,
+  result,
   recovered,
   onClose,
 }: {
   plan: PlanView;
-  items: ItemResult[];
-  stopped: "needsCheck" | "logFailed" | "cancelled" | null;
+  result: BatchResult;
   recovered: number;
   onClose: () => void;
 }) {
+  const { items, stopped, keepAfter } = result;
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? "en";
   const [openError, setOpenError] = useState<string | null>(null);
@@ -317,9 +367,23 @@ function Result({
           )}
         </ul>
       )}
+      {plan.keep && (
+        <p className="muted">
+          {t("del.keep.kept")} <span title={plan.keep.path}>{plan.keep.path}</span>
+        </p>
+      )}
       {stopped && (
         <p role={stopped === "cancelled" ? "status" : "alert"} className={stopped === "cancelled" ? "muted" : "notice"}>
-          {t(`del.result.stopped.${stopped}`)}
+          {stopped === "keepFailed"
+            ? recycled === 0
+              ? t("del.keep.stoppedNone")
+              : t("del.keep.stoppedAfter", { n: formatNumber(recycled, locale) })
+            : t(`del.result.stopped.${stopped}`)}
+        </p>
+      )}
+      {keepAfter && (
+        <p role="alert" className="notice">
+          {t("del.keep.after", { reason: keepText(t, keepAfter) })}
         </p>
       )}
       {/* 앱은 폴더 변화를 감시하지 않는다. 앱 밖(휴지통)에서 복원한 파일은 다시 스캔해야 목록에 돌아온다. */}
@@ -364,7 +428,7 @@ function ResultRow({ item, path }: { item: ItemResult; path: string }) {
     <div className={`dialog-row${alert ? " is-alert" : ""}`}>
       <span className="dialog-path">
         <span className="dialog-path-line">
-          <span className={`badge${alert || item.status === "failed" ? " badge-warning" : ""}`}>
+          <span className={`badge${alert || item.status === "failed" || item.status === "keepFailed" ? " badge-warning" : ""}`}>
             {t(`del.result.counts.${item.status}`)}
           </span>
           {item.logFailed && <span className="badge badge-warning">{t("del.result.logFailed")}</span>}

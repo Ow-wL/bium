@@ -279,7 +279,16 @@ export const ko = {
     otherPaths: "경로 {{n}}개 더",
     otherPathsHelp: "이 스캔 안에 같은 파일(하드 링크)을 가리키는 경로가 {{n}}개 더 있어 한 번만 셌습니다.",
     readOnlyNote:
-      "중복 파일은 보여 주기만 하며, 이 버전에서는 파일을 지우지 않습니다. 낭비 용량은 논리 크기라 실제로 늘어나는 공간과 다를 수 있습니다. 비교는 파일의 기본 내용(데이터 스트림)만 봅니다.",
+      "한 번에 한 그룹씩, 남길 파일을 직접 고른 뒤 체크한 파일만 휴지통으로 보냅니다(기본은 선택 없음). 낭비 용량은 논리 크기라 실제로 늘어나는 공간과 다를 수 있습니다. 비교는 파일의 기본 내용(데이터 스트림)만 봅니다.",
+    pick: {
+      keepColumn: "남김",
+      removeColumn: "삭제",
+      keepLabel: "남길 파일로 선택: {{name}}",
+      keepFirst: "먼저 남길 파일을 고르세요.",
+      isKeep: "남길 파일입니다.",
+      barLabel: "중복 정리 선택",
+      summary: "남길 파일: {{name}} · 휴지통으로 보낼 파일 {{n}}개 · {{size}}",
+    },
     errors: {
       alreadyRunning: "다른 작업(스캔, 위치 측정, 중복 찾기)이 진행 중입니다. 끝난 뒤 다시 시작하세요.",
       staleScan: "이 결과는 더 이상 없습니다. 다시 스캔하세요.",
@@ -320,6 +329,7 @@ export const ko = {
         blocked: "막힘",
         changed: "바뀜",
         duplicate: "같은 파일(합침)",
+        keepBlocked: "보내지 않음",
       },
     },
     progress: {
@@ -347,12 +357,14 @@ export const ko = {
         failed: "실패",
         needsCheck: "확인 필요",
         notAttempted: "시도 안 함",
+        keepFailed: "남길 파일 확인 실패",
         excluded: "확인 창에서 제외",
       },
       stopped: {
         needsCheck: "결과를 확인할 수 없는 파일이 있어 멈췄습니다. 휴지통과 원래 위치를 직접 확인하세요.",
         logFailed: "삭제 기록을 쓰지 못해 멈췄습니다. 이미 보낸 파일은 휴지통에 있습니다.",
         cancelled: "남은 항목을 취소했습니다.",
+        keepFailed: "남길 파일을 확인하지 못해 멈췄습니다.",
       },
       binPath: "휴지통 위치: {{path}}",
       logFailed: "기록하지 못함",
@@ -365,6 +377,27 @@ export const ko = {
     },
     status: {
       notAttempted: "앞 항목에서 멈추거나 취소해 시도하지 않았습니다.",
+    },
+    keep: {
+      title: "남길 파일",
+      notice:
+        "실행 직전에 남길 파일을 다시 읽어 내용이 같은지 확인하고, 다르면 아무것도 옮기지 않습니다. 옮기는 동안 남길 파일은 다른 프로그램이 바꾸거나 지울 수 없게 잠급니다. 같은 내용인지는 파일의 기본 데이터(내용)만 비교합니다.",
+      blocked: "남길 파일로 쓸 수 없어 아무것도 옮기지 않습니다: {{reason}}",
+      itemBlocked: "남길 파일을 쓸 수 없어 보내지 않습니다.",
+      checking: "남길 파일을 다시 읽어 확인하는 중…",
+      kept: "남긴 파일:",
+      stoppedNone: "남길 파일이 바뀌었거나 확인하지 못해 아무것도 옮기지 않았습니다.",
+      stoppedAfter: "{{n}}개를 옮긴 뒤 남길 파일을 확인하지 못해 멈췄습니다. 옮긴 파일은 휴지통에 있습니다.",
+      after: "옮긴 뒤 남길 파일을 확인하지 못했습니다({{reason}}). 휴지통과 원래 위치를 직접 확인하세요.",
+      reasons: {
+        changed: "남길 파일이 바뀌었습니다: {{what}}",
+        contentDiffers: "남길 파일의 내용이 찾을 때와 다릅니다.",
+        inUse: "다른 프로그램이 남길 파일을 쓰고 있어 잠글 수 없습니다.",
+        moved: "남길 파일이 그 경로에 없거나 다른 파일이 됐습니다.",
+        unreadable: "남길 파일을 읽지 못했습니다(오류 코드: {{code}}).",
+        notEligible: "남길 파일로 쓸 수 없게 됐습니다: {{why}}",
+        other: "남길 파일을 확인하지 못했습니다.",
+      },
     },
     block: {
       protected: "보호 위치: {{what}}",
