@@ -4,7 +4,7 @@ PC 저장 공간을 빠르게 파악하고, 안전하게 비우는 Windows 디�
 
 A Windows disk cleaner that shows what fills your PC and frees space safely. (English summary at the bottom.)
 
-> 지금은 **v0.5**입니다. 폴더를 스캔해 용량을 보여주고, 정리할 만한 파일과 중복 파일을 찾고, 고른 파일을 **휴지통으로** 보냅니다(영구 삭제는 하지 않습니다). 폴더 삭제와 프로그램 제거는 아직 없습니다.
+> 지금은 **v0.6**입니다. 폴더를 스캔해 용량을 보여주고, 정리할 만한 파일과 중복 파일을 찾고, 고른 파일을 **휴지통으로** 보냅니다(영구 삭제는 하지 않습니다). 중복 파일은 남길 파일을 하나 고르고 나머지를 휴지통으로 보낼 수 있습니다. 폴더 삭제와 프로그램 제거는 아직 없습니다.
 
 ![C:\Program Files를 스캔한 결과 화면: 위에는 파일 종류별 색으로 칠한 트리맵, 아래에는 크기순 폴더 목록](docs/images/scan-result.png)
 
@@ -28,10 +28,11 @@ A Windows disk cleaner that shows what fills your PC and frees space safely. (En
 
 - 결과 화면의 **중복 파일** 탭에서 내용이 완전히 같은 파일을 찾습니다(v0.4). 크기 → 앞부분 해시 → 전체 해시(blake3) 순으로 좁히고, 낭비되는 용량이 큰 묶음부터 보여 줍니다. 최소 크기(기본 1 MB)를 고를 수 있고, 하드 링크는 중복으로 세지 않습니다.
 - 고른 파일을 **휴지통으로 보냅니다**(v0.5). 아래 "휴지통으로 보내기"를 참고하세요.
+- 중복 묶음에서 **남길 파일을 고르고 나머지를 휴지통으로** 보냅니다(v0.6). 아래 "중복 파일 정리"를 참고하세요.
 
 ![정리 추천 탭: 위에는 임시 폴더·다운로드·휴지통 용량 카드, 아래에는 C:\Program Files에서 가장 큰 파일 목록과 주의 표시](docs/images/recommend.png)
 
-앞으로의 계획(중복 파일 정리, 폴더 삭제, 프로그램 제거와 잔여물 정리)은 [docs/SPEC.md](docs/SPEC.md) 3장에 있습니다.
+앞으로의 계획(폴더 삭제, 프로그램 제거와 잔여물 정리)은 [docs/SPEC.md](docs/SPEC.md) 3장에 있습니다.
 
 ## 휴지통으로 보내기 (v0.5)
 
@@ -57,6 +58,23 @@ A Windows disk cleaner that shows what fills your PC and frees space safely. (En
 2. Windows의 휴지통 API(`ITransferSource::RecycleItem`)가 "휴지통으로 못 보내면 원본을 둔다"는 것은 실험으로 확인한 동작이며 문서로 약속된 것이 아닙니다. 알려진 경우는 미리 막고, 릴리즈마다 일회용 VM에서 실제 휴지통으로 시험하며, 예상 밖 결과는 첫 항목에서 멈춥니다. 그래도 Windows 업데이트로 동작이 바뀌면 멈추기 전 한 항목을 잃을 수 있습니다.
 3. 스캔 뒤 크기와 수정 시각까지 같은 다른 파일로 바뀐 경우는 구분하지 못합니다.
 4. Windows에 등록하지 않는 동기화·백업 프로그램의 폴더는 알아내지 못합니다.
+
+## 중복 파일 정리 (v0.6)
+
+- 중복 파일 탭에서 묶음을 고르면 파일 목록에 **남김**(하나만 고름)과 **삭제**(체크) 칸이 생깁니다. 아무것도 미리 골라져 있지 않습니다.
+  - 남길 파일을 먼저 골라야 체크할 수 있고, 남길 파일은 체크할 수 없습니다. 그래서 한 묶음의 파일을 모두 지우는 선택은 할 수 없습니다. 남길 파일을 바꾸면 체크가 모두 풀립니다.
+  - 한 번에 **한 묶음**만 정리합니다. 다른 묶음을 고르면 선택이 사라집니다.
+- 남길 파일도 지울 파일과 같은 조건을 통과해야 합니다(휴지통 설정만 빼고). 위 "지울 수 없는 것"에 해당하는 파일(보호 경로, 동기화 폴더, 이동식 드라이브, 하드 링크 등)은 남길 파일로도 고를 수 없습니다. 남길 사본이 동기화나 드라이브 분리로 사라지지 않게 하려는 것입니다.
+- 확인 창 맨 위에 남길 파일(경로·크기·수정 시각)을 보여 줍니다. 스캔 뒤 남길 파일이 바뀌었으면 이유를 보이고 아무것도 옮기지 않습니다.
+- 실행 직전에 **남길 파일 전체를 다시 읽어** 해시가 묶음의 해시와 같은지 확인합니다. 다르거나 읽을 수 없으면 아무것도 옮기지 않습니다. 확인한 뒤에는 실행이 끝날 때까지 남길 파일을 다른 프로그램이 쓰거나 지울 수 없게 열어 둡니다. 파일을 하나 옮길 때마다 남길 파일이 같은 자리에 그대로 있는지 다시 보고, 아니면 그 자리에서 멈춥니다.
+- 지울 파일은 휴지통 보내기와 같은 확인에 더해, 중복을 찾을 때의 파일 ID·변경 시각과 같은지 봅니다.
+- 정리가 끝나면 옮긴 파일을 중복 결과에서 빼서 다시 찾지 않아도 됩니다. 결과를 확신할 수 없으면 중복 결과를 지우고 다시 찾으라고 안내합니다.
+
+### 남는 위험 (중복 파일 정리)
+
+1. 남길 파일의 내용 변경과 삭제는 막지만, 남길 파일이 든 **상위 폴더의 이름이 바뀌는 것**은 다음 파일을 옮기기 전에만 알아챕니다. 그 사이 옮겨진 한 파일은 휴지통에 있어 되살릴 수 있습니다. (이 PC와 일회용 VM 모두에서 Windows는 남길 파일을 열어 둔 동안 상위 폴더 이름 바꾸기를 거절했습니다.)
+2. 같은 내용인지는 파일의 기본 데이터(내용)를 blake3 해시로만 비교합니다. 대체 데이터 스트림, 속성, 권한은 비교하지 않고, 해시 충돌은 고려하지 않습니다.
+3. 지울 파일은 다시 읽지 않고 파일 ID와 변경 시각으로만 그대로인지 봅니다. 변경 시각을 일부러 되돌리는 프로그램이 내용을 바꾸면 알아채지 못합니다. 그 파일도 휴지통으로 가므로 되살릴 수 있습니다.
 
 ## 설치
 
@@ -151,9 +169,10 @@ npx tauri build --no-sign   # 설치 파일 빌드 (src-tauri/target/release/bun
 
 ## English summary
 
-Bium is a Windows disk cleaner built with Tauri 2, Rust, and React. **v0.5 adds deletion, to the Recycle Bin only.** It scans a drive or folder and shows a treemap colored by file type above a size-sorted folder list, with progress, cancellation, a list of unreadable folders, and Korean/English UI. Click a folder in the treemap or the list to open it, and use **Show in File Explorer** to reveal the selected item. The **Cleanup suggestions** tab (v0.3) shows how much space temp folders, Downloads, and the Recycle Bin take, and lists the largest files, files not modified for a long time, and large files in temp folders, with caution labels for system and program locations. Nothing is selected or deleted automatically. It does not follow symlinks or junctions and does not download cloud-only files. The **Duplicate files** tab (v0.4) finds files with identical content (size, then a partial hash, then a full BLAKE3 hash), ignoring hard links.
+Bium is a Windows disk cleaner built with Tauri 2, Rust, and React. **v0.6 adds duplicate cleanup; deletion (since v0.5) goes to the Recycle Bin only.** It scans a drive or folder and shows a treemap colored by file type above a size-sorted folder list, with progress, cancellation, a list of unreadable folders, and Korean/English UI. Click a folder in the treemap or the list to open it, and use **Show in File Explorer** to reveal the selected item. The **Cleanup suggestions** tab (v0.3) shows how much space temp folders, Downloads, and the Recycle Bin take, and lists the largest files, files not modified for a long time, and large files in temp folders, with caution labels for system and program locations. Nothing is selected or deleted automatically. It does not follow symlinks or junctions and does not download cloud-only files. The **Duplicate files** tab (v0.4) finds files with identical content (size, then a partial hash, then a full BLAKE3 hash), ignoring hard links.
 
 - Send to Recycle Bin (v0.5): check files in the folder list or the suggestion lists, review them in a confirmation dialog, and Bium moves them to the Recycle Bin with `ITransferSource::RecycleItem`. It never falls back to permanent deletion. Folders, links, system and program locations, sync folders (OneDrive etc.), non-local or removable drives, and files the Recycle Bin settings would delete permanently are blocked with a reason. Each file is rechecked right before the move and verified in the Recycle Bin afterwards; anything unexpected is reported as "needs check" and the batch stops. Files restored from the Recycle Bin reappear in Bium after the next scan (Bium does not watch folders). Every move is logged to `%LOCALAPPDATA%\io.github.ow-wl.bium\deletions.jsonl`. Remaining risks: a file swapped in the instant between the final check and the move can be recycled instead (detected and reported), and the API's keep-the-original-on-failure behavior is observed rather than documented (tested on a disposable VM before every release).
+- Duplicate cleanup (v0.6): in a duplicate group, pick the one file to keep, then check the copies to recycle. One group at a time; nothing is preselected, and the keeper can never be checked. The keeper must pass the same safety rules as a file to delete. Right before the move, Bium re-hashes the whole keeper and compares it with the group hash, holds it open so other programs cannot write or delete it, and checks that it is still in place before each move; any failure stops the batch. Recycled copies are removed from the duplicate results without a new search. Remaining risks: renaming the keeper's parent folder is only caught before the next move (Windows refused it in our tests while the keeper was open), only the main data stream is compared, and the copies to delete are checked by file ID and change time rather than re-read.
 
 - Install: download `Bium_<version>_x64-setup.exe` from Releases. It installs per user without admin rights. The installer is not code-signed, so SmartScreen may warn you: choose **More info** → **Run anyway**, or build from source.
 - Uninstall: Windows Settings → Apps → Bium. "Delete the application data" is pre-checked when you uninstall from Windows Settings or run `uninstall.exe`, so everything the app created is removed, and the data folder is deleted permanently, not moved to the Recycle Bin (uncheck it to keep your data). Uninstalls started from inside the installer, such as upgrades, keep app data by default.
