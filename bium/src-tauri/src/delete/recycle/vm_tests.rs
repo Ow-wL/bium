@@ -144,6 +144,7 @@ fn run_batch(w: &Work, items: &[Approved], mut before_call: impl FnMut(&Approved
     let mut calls = Vec::new();
     let result = execute_with(
         items,
+        None,
         &ctx,
         &mut journal,
         &AtomicBool::new(false),
@@ -448,6 +449,7 @@ fn vm_plain_file_is_recycled() {
     let (mut journal, _) = Journal::open(&w.app).expect("기록");
     let result = execute(
         &[item],
+        None,
         &ctx,
         &mut journal,
         &AtomicBool::new(false),

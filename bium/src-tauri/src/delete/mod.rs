@@ -12,6 +12,7 @@ pub mod bin_settings;
 pub mod check;
 pub mod fileinfo;
 pub mod journal;
+pub mod keep;
 pub mod outcome;
 pub mod path;
 pub mod policy;

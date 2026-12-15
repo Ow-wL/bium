@@ -14,6 +14,7 @@ use crate::delete::BlockReason;
 use crate::delete::check::{self, Context, Expect, Verdict};
 use crate::delete::fileinfo::FileId;
 use crate::delete::journal::{self, Journal};
+use crate::delete::keep::KeepSpec;
 use crate::delete::outcome::Status;
 use crate::delete::path;
 use crate::delete::recycle::{self, Approved, BatchResult, ItemResult};
@@ -204,14 +205,8 @@ pub(in crate::scan) struct StoredPlan {
 /// 남길 파일 조건. 실행 시작 때 `dup_id`가 지금 중복 결과의 번호인지 다시 본다.
 pub(in crate::scan) struct KeepPlan {
     dup_id: u64,
-    #[cfg_attr(not(test), expect(dead_code, reason = "v0.6 ③ 실행에서 읽는다"))]
-    path: PathBuf,
-    /// 확인 창 시점의 스냅샷.
-    #[cfg_attr(not(test), expect(dead_code, reason = "v0.6 ③ 실행에서 읽는다"))]
-    snapshot: Snapshot,
-    /// 그룹의 전체 해시.
-    #[cfg_attr(not(test), expect(dead_code, reason = "v0.6 ③ 실행에서 읽는다"))]
-    hash: [u8; 32],
+    /// 경로, 확인 창 시점의 스냅샷, 그룹의 전체 해시.
+    spec: KeepSpec,
 }
 
 struct PlanEntry {
@@ -303,7 +298,7 @@ impl ExecTicket {
     /// 실행이 끝나면 한 잠금 안에서 결과를 반영하고 슬롯을 푼다(설계 7.2).
     fn finish(&mut self, result: &BatchResult) -> (u64, Option<ScanSummary>) {
         let mut inner = self.service.lock();
-        let applied = apply(&mut inner, &self.plan, &result.items);
+        let applied = apply(&mut inner, &self.plan, result);
         release_if_mine(&mut inner, &self.cancel);
         self.finished = true;
         applied
@@ -583,9 +578,11 @@ impl ScanService {
                 Some(view),
                 Some(KeepPlan {
                     dup_id,
-                    path,
-                    snapshot,
-                    hash,
+                    spec: KeepSpec {
+                        path,
+                        snapshot,
+                        hash,
+                    },
                 }),
             ),
             Some((_, _, _, view, None)) => {
@@ -707,16 +704,6 @@ pub fn run_delete_worker(
     mut journal: Journal,
     send: impl Fn(DeleteEvent),
 ) {
-    if ticket.plan.keep.is_some() {
-        // 남길 파일 조건(v0.6 설계 3장)을 지키는 실행은 ③에서 붙는다. 그 전에는 남길 파일을 확인하지 않고
-        // 옮기는 일이 없게 시작하지 않는다(어떤 항목도 시도하지 않음).
-        drop(journal);
-        drop(ticket);
-        send(DeleteEvent::Failed {
-            error: DeleteError::CannotStart,
-        });
-        return;
-    }
     ticket.started = true;
     let items: Vec<Approved> = ticket
         .plan
@@ -729,13 +716,21 @@ pub fn run_delete_worker(
         })
         .collect();
     let total = items.len() as u32;
-    let result = recycle::execute(&items, &ctx, &mut journal, &ticket.cancel, |index, item| {
-        send(DeleteEvent::Progress {
-            done: index as u32 + 1,
-            total,
-            item: item.clone(),
-        });
-    });
+    let keep = ticket.plan.keep.as_ref().map(|k| &k.spec);
+    let result = recycle::execute(
+        &items,
+        keep,
+        &ctx,
+        &mut journal,
+        &ticket.cancel,
+        |index, item| {
+            send(DeleteEvent::Progress {
+                done: index as u32 + 1,
+                total,
+                item: item.clone(),
+            });
+        },
+    );
     // 기록 잠금을 먼저 푼다.
     drop(journal);
     let event = match result {
@@ -939,14 +934,15 @@ fn resolve(inner: &Inner, tree: &ScanTree, target: Target) -> Result<Resolved, D
 }
 
 /// 실행 결과를 서비스 상태에 반영한다. 새 세대와(본 결과가 그대로면) 새 요약을 돌려준다.
-fn apply(inner: &mut Inner, plan: &StoredPlan, items: &[ItemResult]) -> (u64, Option<ScanSummary>) {
+fn apply(inner: &mut Inner, plan: &StoredPlan, result: &BatchResult) -> (u64, Option<ScanSummary>) {
     let mut removed_nodes = Vec::new();
     // 옮긴 노드와 승인한 파일 ID. 중복 결과에서 같은 파일만 뺀다.
     let mut recycled: Vec<(NodeId, FileId)> = Vec::new();
-    // 중복 결과를 믿을 수 없게 됐다(v0.6 설계 4장 1): 결과를 모름, 기록 실패, 노드와 대응을 입증하지 못한 이동.
-    let mut dup_invalid = false;
+    // 중복 결과를 믿을 수 없게 됐다(v0.6 설계 4장 1): 결과를 모름, 기록 실패, 노드와 대응을 입증하지 못한
+    // 이동, 남길 파일 확인 실패(그룹 관계를 더 믿지 않음), 옮긴 뒤 남길 파일 확인 실패.
+    let mut dup_invalid = result.keep_after.is_some();
     let mut changed = false;
-    for item in items {
+    for item in &result.items {
         dup_invalid |= item.log_failed;
         // `seq`는 준비 때 0부터 차례로 붙였다(잠금 안이므로 선형 검색을 피한다).
         let Some(entry) = plan
@@ -971,6 +967,7 @@ fn apply(inner: &mut Inner, plan: &StoredPlan, items: &[ItemResult]) -> (u64, Op
                     }
                 }
             }
+            Status::KeepFailed { .. } => dup_invalid = true,
             Status::NeedsCheck { .. } => {
                 changed = true;
                 dup_invalid = true;

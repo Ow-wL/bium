@@ -64,6 +64,18 @@ pub fn real_dir(path: &Path) -> RealDir {
     imp::real_dir(path)
 }
 
+/// 중복 정리의 남길 파일을 내용 읽기로 연다(v0.6 설계 3장). 공유 모드는 **읽기만** 허락한다: 이 핸들을
+/// 쥔 동안 다른 프로그램은 이 파일을 쓰거나 지우거나 이름을 바꿀 수 없다. 이미 다른 프로그램이 쓰기로
+/// 열어 두었으면 열기가 공유 위반(32)으로 실패한다. 링크를 따라가지 않는다.
+pub fn open_keep(path: &Path) -> std::io::Result<std::fs::File> {
+    imp::open_keep(path)
+}
+
+/// 열린 핸들의 정보와 실제 경로.
+pub fn inspect_handle(file: &std::fs::File) -> Result<(FileFacts, RealDir), OpenError> {
+    imp::inspect_handle(file)
+}
+
 #[cfg(windows)]
 mod imp {
     use super::{FileFacts, FileId, OpenError, RealDir};
@@ -76,10 +88,11 @@ mod imp {
     use std::path::Path;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS,
-        FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileAttributeTagInfo, FileBasicInfo, FileIdInfo,
-        FileStandardInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN, FILE_ID_INFO,
+        FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileAttributeTagInfo, FileBasicInfo,
+        FileIdInfo, FileStandardInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+        VOLUME_NAME_DOS,
     };
 
     fn open(path: &Path, follow: bool) -> std::io::Result<File> {
@@ -171,6 +184,19 @@ mod imp {
         Ok((facts, final_path(&file)))
     }
 
+    pub fn open_keep(path: &Path) -> std::io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN)
+            .open(path)
+    }
+
+    pub fn inspect_handle(file: &File) -> Result<(FileFacts, RealDir), OpenError> {
+        let facts = facts(file).ok_or(OpenError::Failed(0))?;
+        Ok((facts, final_path(file)))
+    }
+
     pub fn real_dir(path: &Path) -> RealDir {
         match open(path, true) {
             Ok(file) => final_path(&file),
@@ -192,5 +218,11 @@ mod imp {
     }
     pub fn real_dir(_path: &Path) -> RealDir {
         RealDir::Failed
+    }
+    pub fn open_keep(_path: &Path) -> std::io::Result<std::fs::File> {
+        Err(std::io::Error::other("windows only"))
+    }
+    pub fn inspect_handle(_file: &std::fs::File) -> Result<(FileFacts, RealDir), OpenError> {
+        Err(OpenError::Failed(0))
     }
 }

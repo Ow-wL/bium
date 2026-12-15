@@ -9,7 +9,9 @@
 //! 실제 휴지통을 쓰는 시험은 일회용 VM에서만 한다(9장 3층).
 
 use super::check::{self, Cleared, Context, Expect, Verdict};
+use super::fileinfo::FileId;
 use super::journal::{self, JobId, Journal};
+use super::keep::{Begin, KeepGuard, KeepReason, KeepSpec};
 use super::outcome::{self, Batch, BinItem, Observed, Status};
 use super::path;
 use super::snapshot::Snapshot;
@@ -52,6 +54,10 @@ pub trait Steps {
     fn recheck(&mut self, item: &Approved) -> Result<Cleared, Verdict>;
     fn recycle(&mut self, item: &Approved) -> Call;
     fn observe(&mut self, item: &Approved, cleared: &Cleared, call: &Call) -> Observed;
+    /// 남길 파일을 열고 해시한다(첫 `intent` 전, v0.6 설계 3장 1). 남길 파일이 있는 배치만 부른다.
+    fn keep_begin(&mut self, keep: &KeepSpec, cancel: &AtomicBool) -> Result<(), Begin>;
+    /// 남길 파일이 그대로인지(호출 직전에는 지울 파일 ID와 함께, 마지막 호출 뒤에는 `None`).
+    fn keep_verify(&mut self, keep: &KeepSpec, deletee: Option<FileId>) -> Result<(), KeepReason>;
 }
 
 /// 항목 하나의 결과.
@@ -75,6 +81,8 @@ pub enum Stopped {
     LogFailed,
     /// 사용자가 남은 항목을 취소했다.
     Cancelled,
+    /// 남길 파일을 확인하지 못해 멈췄다(중복 정리).
+    KeepFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -82,6 +90,8 @@ pub enum Stopped {
 pub struct BatchResult {
     pub items: Vec<ItemResult>,
     pub stopped: Option<Stopped>,
+    /// 중복 정리에서 마지막 호출 뒤 남길 파일을 확인하지 못한 이유(v0.6 설계 3장 4). 사용자가 직접 확인해야 한다.
+    pub keep_after: Option<KeepReason>,
 }
 
 /// 배치를 시작하지 못한 이유. 이때는 어떤 항목도 시도하지 않았다.
@@ -101,14 +111,16 @@ pub enum StartError {
 /// 이 함수는 부른 스레드에서 COM을 초기화하므로, 전용 작업 스레드에서 불러야 한다.
 /// `journal`은 이미 잠금을 잡고 연 기록이다(열지 못했으면 이 함수까지 오지 않는다).
 /// `on_item`은 항목 하나가 끝날 때마다 불린다(진행 표시).
+/// `keep`이 있으면(중복 정리) 남길 파일 조건을 지키며 옮긴다(v0.6 설계 3장).
 pub fn execute(
     items: &[Approved],
+    keep: Option<&KeepSpec>,
     ctx: &Context,
     journal: &mut Journal,
     cancel: &AtomicBool,
     on_item: impl FnMut(usize, &ItemResult),
 ) -> Result<BatchResult, StartError> {
-    execute_with(items, ctx, journal, cancel, on_item, &mut |_| {})
+    execute_with(items, keep, ctx, journal, cancel, on_item, &mut |_| {})
 }
 
 /// `execute`의 본체. `before_call`은 실행 직전 재확인을 통과한 뒤, Shell 항목을 만들기 바로 전에 불린다.
@@ -116,6 +128,7 @@ pub fn execute(
 /// 바꿔치기하고 Shell 호출 횟수를 센다(설계 9장 3층).
 fn execute_with(
     items: &[Approved],
+    keep: Option<&KeepSpec>,
     ctx: &Context,
     journal: &mut Journal,
     cancel: &AtomicBool,
@@ -132,13 +145,19 @@ fn execute_with(
         sid: &sid,
         shell,
         before_call,
+        guard: None,
     };
-    Ok(run(items, &mut steps, journal, &job, cancel, on_item))
+    Ok(run(items, keep, &mut steps, journal, &job, cancel, on_item))
 }
 
 /// 배치 순서와 정지 규칙. `Steps`만 바꿔 끼워 시험한다.
+///
+/// 남길 파일이 있으면(v0.6 설계 3장): 첫 `intent` 전에 남길 파일을 확인·해시하고, 항목마다
+/// `intent` → 취소 확인 → 재확인 → 남길 파일 확인 → 취소 확인 → 호출 순서로 간다. 남길 파일 확인에
+/// 실패하면 그 항목부터 호출하지 않고(`KeepFailed`) 멈춘다. 마지막 호출 뒤에도 한 번 더 확인한다.
 pub(crate) fn run(
     items: &[Approved],
+    keep: Option<&KeepSpec>,
     steps: &mut dyn Steps,
     journal: &mut Journal,
     job: &JobId,
@@ -147,14 +166,32 @@ pub(crate) fn run(
 ) -> BatchResult {
     let mut results = Vec::with_capacity(items.len());
     let mut stopped = None;
+    // 남길 파일을 확인하지 못했다: 남은 항목은 이 이유로 시도하지 않는다.
+    let mut keep_failed: Option<KeepReason> = None;
+    if let Some(spec) = keep {
+        match steps.keep_begin(spec, cancel) {
+            Ok(()) => {}
+            Err(Begin::Cancelled) => stopped = Some(Stopped::Cancelled),
+            Err(Begin::Failed(reason)) => {
+                stopped = Some(Stopped::KeepFailed);
+                keep_failed = Some(reason);
+            }
+        }
+    }
+    let mut called = false;
     for (index, item) in items.iter().enumerate() {
+        // 남길 파일이 있으면 해시가 끝난 뒤, 첫 `intent` 전에도 여기서 취소를 본다.
         if stopped.is_none() && cancel.load(Ordering::Relaxed) {
             stopped = Some(Stopped::Cancelled);
         }
         if stopped.is_some() {
+            let status = match keep_failed {
+                Some(reason) => Status::KeepFailed { reason },
+                None => Status::NotAttempted,
+            };
             let result = ItemResult {
                 seq: item.seq,
-                status: Status::NotAttempted,
+                status,
                 log_failed: false,
             };
             on_item(index, &result);
@@ -163,8 +200,9 @@ pub(crate) fn run(
         }
 
         // 기록이 디스크에 내려간 뒤에만 재확인·호출한다. 못 쓰면 이 항목부터 시도하지 않는다.
+        let keep_note = keep.map(|k| (k.path.as_path(), k.snapshot.facts.id));
         if journal
-            .intent(job, item.seq, &item.path, &item.snapshot.facts)
+            .intent(job, item.seq, &item.path, &item.snapshot.facts, keep_note)
             .is_err()
         {
             stopped = Some(Stopped::LogFailed);
@@ -178,29 +216,64 @@ pub(crate) fn run(
             continue;
         }
 
-        let (status, batch, settings_missing, bin_id) = match steps.recheck(item) {
-            // 재확인에서 걸리면 부르지 않는다. 파일은 손대지 않은 상태이므로 배치는 계속한다.
-            Err(verdict) => (outcome::not_called(verdict), Batch::Continue, None, None),
-            Ok(cleared) => {
-                let call = steps.recycle(item);
-                let observed = steps.observe(item, &cleared, &call);
-                let (status, batch) = outcome::judge(&observed, item.snapshot.facts.id);
-                let bin_id = match &observed.item {
-                    Some(BinItem::Verified { id, .. }) => Some(*id),
-                    _ => None,
-                };
-                (
-                    status,
-                    batch,
-                    Some(cleared.settings.volume_settings_missing),
-                    bin_id,
-                )
+        // 남길 파일이 있는 배치에서 `intent` 뒤 호출 전에 취소가 오면, 그 항목은 결과를 남기고 끝낸다
+        // (다음 시작 때 "확인 필요"가 남지 않게).
+        let cancelled = || keep.is_some() && cancel.load(Ordering::Relaxed);
+        let not_called = (Status::NotAttempted, Batch::Continue, None, None);
+        let (status, batch, settings_missing, bin_id) = if cancelled() {
+            stopped = Some(Stopped::Cancelled);
+            not_called
+        } else {
+            match steps.recheck(item) {
+                // 재확인에서 걸리면 부르지 않는다. 파일은 손대지 않은 상태이므로 배치는 계속한다.
+                Err(verdict) => {
+                    // 남길 파일이 있는 배치는 그사이 온 취소도 여기서 받는다(상태는 실제 판정 그대로).
+                    if cancelled() {
+                        stopped = Some(Stopped::Cancelled);
+                    }
+                    (outcome::not_called(verdict), Batch::Continue, None, None)
+                }
+                Ok(cleared) => {
+                    // 남길 파일 확인은 Shell 호출에 최대한 가깝게 둔다.
+                    let kept = match keep {
+                        Some(spec) => steps.keep_verify(spec, Some(item.snapshot.facts.id)),
+                        None => Ok(()),
+                    };
+                    match kept {
+                        Err(reason) => {
+                            stopped = Some(Stopped::KeepFailed);
+                            keep_failed = Some(reason);
+                            (Status::KeepFailed { reason }, Batch::Continue, None, None)
+                        }
+                        Ok(()) if cancelled() => {
+                            stopped = Some(Stopped::Cancelled);
+                            not_called
+                        }
+                        Ok(()) => {
+                            called = true;
+                            let call = steps.recycle(item);
+                            let observed = steps.observe(item, &cleared, &call);
+                            let (status, batch) = outcome::judge(&observed, item.snapshot.facts.id);
+                            let bin_id = match &observed.item {
+                                Some(BinItem::Verified { id, .. }) => Some(*id),
+                                _ => None,
+                            };
+                            (
+                                status,
+                                batch,
+                                Some(cleared.settings.volume_settings_missing),
+                                bin_id,
+                            )
+                        }
+                    }
+                }
             }
         };
 
         let log_failed = journal
             .outcome(job, item.seq, &status, settings_missing, bin_id)
             .is_err();
+        // 정지 사유의 우선순위: 결과 모름 > 기록 실패 > 남길 파일 실패·취소.
         if batch == Batch::Stop {
             stopped = Some(Stopped::NeedsCheck);
         } else if log_failed {
@@ -214,9 +287,15 @@ pub(crate) fn run(
         on_item(index, &result);
         results.push(result);
     }
+    // 옮긴 뒤에도 남길 파일이 그대로인지(설계 3장 4). 한 번도 부르지 않았으면 볼 필요가 없다.
+    let keep_after = match keep {
+        Some(spec) if called => steps.keep_verify(spec, None).err(),
+        _ => None,
+    };
     BatchResult {
         items: results,
         stopped,
+        keep_after,
     }
 }
 
@@ -226,6 +305,8 @@ struct ShellSteps<'a> {
     sid: &'a OsStr,
     shell: shell::Shell,
     before_call: &'a mut dyn FnMut(&Approved),
+    /// 남길 파일 핸들(배치가 끝날 때까지 쥔다).
+    guard: Option<KeepGuard>,
 }
 
 impl Steps for ShellSteps<'_> {
@@ -244,6 +325,19 @@ impl Steps for ShellSteps<'_> {
         #[cfg(test)]
         eprintln!("관찰: {call:?} → {observed:?}");
         observed
+    }
+
+    fn keep_begin(&mut self, keep: &KeepSpec, cancel: &AtomicBool) -> Result<(), Begin> {
+        self.guard = Some(KeepGuard::open(self.ctx, keep, cancel)?);
+        Ok(())
+    }
+
+    fn keep_verify(&mut self, keep: &KeepSpec, deletee: Option<FileId>) -> Result<(), KeepReason> {
+        match &self.guard {
+            Some(guard) => guard.verify(self.ctx, keep, deletee),
+            // 열지 않았으면 확인한 것이 아니다.
+            None => Err(KeepReason::Unreadable(0)),
+        }
     }
 }
 
@@ -456,10 +550,19 @@ mod tests {
         calls: Vec<u32>,
         /// 첫 호출 뒤 사용자가 취소 단추를 누른 상황.
         cancel_after_call: Option<&'static AtomicBool>,
+        /// 남길 파일 열기·해시 결과(없으면 통과).
+        keep_begin: Option<Begin>,
+        /// 남길 파일 확인 결과를 차례로(없으면 통과).
+        keep_verifies: VecDeque<Result<(), KeepReason>>,
+        /// 단계가 불린 순서: "begin", "verify:<seq>", "verify:after", "recheck:<seq>", "call:<seq>".
+        trace: Vec<String>,
+        /// 남길 파일 확인 직후 사용자가 취소한 상황.
+        cancel_after_verify: Option<&'static AtomicBool>,
     }
 
     impl Steps for Fake {
         fn recheck(&mut self, item: &Approved) -> Result<Cleared, Verdict> {
+            self.trace.push(format!("recheck:{}", item.seq));
             self.rechecks
                 .pop_front()
                 .unwrap_or(Ok(()))
@@ -467,6 +570,7 @@ mod tests {
         }
         fn recycle(&mut self, item: &Approved) -> Call {
             self.calls.push(item.seq);
+            self.trace.push(format!("call:{}", item.seq));
             if let Some(cancel) = self.cancel_after_call {
                 cancel.store(true, Ordering::Relaxed);
             }
@@ -484,6 +588,20 @@ mod tests {
                 original,
                 mapping_unchanged,
             }
+        }
+        fn keep_begin(&mut self, _: &KeepSpec, _: &AtomicBool) -> Result<(), Begin> {
+            self.trace.push("begin".into());
+            self.keep_begin.map_or(Ok(()), Err)
+        }
+        fn keep_verify(&mut self, _: &KeepSpec, deletee: Option<FileId>) -> Result<(), KeepReason> {
+            self.trace.push(match deletee {
+                Some(id) => format!("verify:{}", id.id[0]),
+                None => "verify:after".into(),
+            });
+            if let Some(cancel) = self.cancel_after_verify {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            self.keep_verifies.pop_front().unwrap_or(Ok(()))
         }
     }
 
@@ -508,11 +626,20 @@ mod tests {
         fake: &mut Fake,
         cancel: &AtomicBool,
     ) -> (BatchResult, Vec<String>) {
+        run_fake_keep(items, None, fake, cancel)
+    }
+
+    fn run_fake_keep(
+        items: &[Approved],
+        keep: Option<&KeepSpec>,
+        fake: &mut Fake,
+        cancel: &AtomicBool,
+    ) -> (BatchResult, Vec<String>) {
         let dir = journal_dir();
         let (mut journal, _) = Journal::open(dir.path()).unwrap();
         let job = JobId::new().unwrap();
         let mut seen = Vec::new();
-        let result = run(items, fake, &mut journal, &job, cancel, |i, r| {
+        let result = run(items, keep, fake, &mut journal, &job, cancel, |i, r| {
             seen.push((i, r.seq));
         });
         assert_eq!(
@@ -696,6 +823,7 @@ mod tests {
         let job = JobId::new().unwrap();
         let result = run(
             &items,
+            None,
             &mut fake,
             &mut journal,
             &job,
@@ -757,6 +885,7 @@ mod tests {
         let job = JobId::new().unwrap();
         let result = run(
             &items,
+            None,
             &mut fake,
             &mut journal,
             &job,
@@ -810,5 +939,340 @@ mod tests {
         let observed = observe(&approved, &cleared, &fake_return, OsStr::new("S-1-5-21-0"));
         assert_eq!(observed.item, Some(BinItem::Unverified));
         assert!(file.exists());
+    }
+
+    // --- v0.6 설계 3장: 남길 파일이 있는 배치 ---
+
+    fn keep_spec() -> KeepSpec {
+        let path = PathBuf::from(r"C:\t\keep.txt");
+        KeepSpec {
+            path: path.clone(),
+            snapshot: Snapshot {
+                facts: facts(200),
+                real_path: path,
+            },
+            hash: [1; 32],
+        }
+    }
+
+    /// 기록의 `intent` 줄들.
+    fn intents_of(text: &str) -> Vec<serde_json::Value> {
+        text.lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .filter(|v| v["phase"] == "intent")
+            .collect()
+    }
+
+    #[test]
+    fn keeper_is_hashed_before_any_intent_and_checked_right_before_each_call() {
+        let items = [item(0), item(1)];
+        let keep = keep_spec();
+        let mut fake = Fake::default();
+        fake.observations
+            .extend([recycled(&items[0]), recycled(&items[1])]);
+        let (result, phases) =
+            run_fake_keep(&items, Some(&keep), &mut fake, &AtomicBool::new(false));
+        assert_eq!(result.stopped, None);
+        assert_eq!(result.keep_after, None);
+        assert_eq!(
+            fake.trace,
+            [
+                "begin",
+                "recheck:0",
+                "verify:0",
+                "call:0",
+                "recheck:1",
+                "verify:1",
+                "call:1",
+                "verify:after"
+            ]
+        );
+        assert_eq!(phases, ["intent:0", "outcome:0", "intent:1", "outcome:1"]);
+    }
+
+    #[test]
+    fn intent_lines_carry_the_keeper() {
+        let items = [item(0)];
+        let keep = keep_spec();
+        let mut fake = Fake::default();
+        fake.observations.push_back(recycled(&items[0]));
+        let dir = journal_dir();
+        let (mut journal, _) = Journal::open(dir.path()).unwrap();
+        let job = JobId::new().unwrap();
+        run(
+            &items,
+            Some(&keep),
+            &mut fake,
+            &mut journal,
+            &job,
+            &AtomicBool::new(false),
+            |_, _| {},
+        );
+        drop(journal);
+        let text = std::fs::read_to_string(dir.path().join(journal::LOG_FILE)).unwrap();
+        let intent = &intents_of(&text)[0];
+        assert_eq!(intent["keep"]["path"], r"C:\t\keep.txt");
+        assert_eq!(
+            intent["keep"]["fileId"].as_str().unwrap().len(),
+            16 + 1 + 32
+        );
+        assert!(intent["path"].is_string() && intent["fileId"].is_string());
+    }
+
+    #[test]
+    fn a_keeper_that_fails_before_the_first_intent_means_no_intent_and_no_call() {
+        let items = [item(0), item(1)];
+        let keep = keep_spec();
+        let mut fake = Fake {
+            keep_begin: Some(Begin::Failed(KeepReason::ContentDiffers)),
+            ..Fake::default()
+        };
+        let (result, phases) =
+            run_fake_keep(&items, Some(&keep), &mut fake, &AtomicBool::new(false));
+        assert_eq!(result.stopped, Some(Stopped::KeepFailed));
+        let failed = Status::KeepFailed {
+            reason: KeepReason::ContentDiffers,
+        };
+        assert_eq!(statuses(&result), [failed.clone(), failed]);
+        assert!(phases.is_empty(), "intent 0줄");
+        assert!(fake.calls.is_empty());
+        assert_eq!(result.keep_after, None, "부르지 않았으면 뒤 확인도 없다");
+    }
+
+    #[test]
+    fn cancel_while_hashing_the_keeper_writes_nothing() {
+        let items = [item(0)];
+        let keep = keep_spec();
+        let mut fake = Fake {
+            keep_begin: Some(Begin::Cancelled),
+            ..Fake::default()
+        };
+        let (result, phases) =
+            run_fake_keep(&items, Some(&keep), &mut fake, &AtomicBool::new(false));
+        assert_eq!(result.stopped, Some(Stopped::Cancelled));
+        assert_eq!(statuses(&result), [Status::NotAttempted]);
+        assert!(phases.is_empty());
+    }
+
+    #[test]
+    fn a_keeper_failing_mid_batch_stops_before_the_next_call() {
+        let items = [item(0), item(1), item(2)];
+        let keep = keep_spec();
+        let mut fake = Fake::default();
+        fake.keep_verifies
+            .extend([Ok(()), Err(KeepReason::Moved), Err(KeepReason::Moved)]);
+        fake.observations.push_back(recycled(&items[0]));
+        let (result, phases) =
+            run_fake_keep(&items, Some(&keep), &mut fake, &AtomicBool::new(false));
+        assert_eq!(result.stopped, Some(Stopped::KeepFailed));
+        assert!(matches!(result.items[0].status, Status::Recycled { .. }));
+        let moved = Status::KeepFailed {
+            reason: KeepReason::Moved,
+        };
+        assert_eq!(statuses(&result)[1..], [moved.clone(), moved]);
+        assert_eq!(
+            fake.calls,
+            [0],
+            "남길 파일을 확인하지 못한 뒤로는 부르지 않는다"
+        );
+        assert_eq!(
+            phases,
+            ["intent:0", "outcome:0", "intent:1", "outcome:1"],
+            "실패한 항목은 결과를 남기고, 뒤 항목은 intent도 없다"
+        );
+        assert_eq!(
+            result.keep_after,
+            Some(KeepReason::Moved),
+            "옮긴 뒤 확인도 실패"
+        );
+    }
+
+    #[test]
+    fn the_keeper_check_after_the_last_call_is_reported() {
+        let items = [item(0)];
+        let keep = keep_spec();
+        let mut fake = Fake::default();
+        fake.keep_verifies
+            .extend([Ok(()), Err(KeepReason::Changed(ChangeReason::Attributes))]);
+        fake.observations.push_back(recycled(&items[0]));
+        let (result, _) = run_fake_keep(&items, Some(&keep), &mut fake, &AtomicBool::new(false));
+        assert_eq!(result.stopped, None);
+        assert!(matches!(result.items[0].status, Status::Recycled { .. }));
+        assert_eq!(
+            result.keep_after,
+            Some(KeepReason::Changed(ChangeReason::Attributes))
+        );
+    }
+
+    #[test]
+    fn cancel_after_intent_writes_a_not_attempted_outcome() {
+        let items = [item(0), item(1)];
+        let keep = keep_spec();
+        let cancel: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
+        let mut fake = Fake {
+            cancel_after_verify: Some(cancel),
+            ..Fake::default()
+        };
+        let (result, phases) = run_fake_keep(&items, Some(&keep), &mut fake, cancel);
+        assert_eq!(result.stopped, Some(Stopped::Cancelled));
+        assert_eq!(
+            statuses(&result),
+            [Status::NotAttempted, Status::NotAttempted]
+        );
+        assert!(
+            fake.calls.is_empty(),
+            "취소가 남길 파일 확인 뒤, 호출 전에 왔다"
+        );
+        assert_eq!(
+            phases,
+            ["intent:0", "outcome:0"],
+            "intent를 쓴 항목은 결과도 남긴다(다음 시작 때 확인 필요 없음)"
+        );
+    }
+
+    #[test]
+    fn keep_failed_serializes_for_the_screen_and_the_log() {
+        let status = Status::KeepFailed {
+            reason: KeepReason::Changed(ChangeReason::Size),
+        };
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["status"], "keepFailed");
+        assert_eq!(json["reason"]["kind"], "changed");
+        assert_eq!(json["reason"]["detail"], "size");
+        let json = serde_json::to_value(Status::KeepFailed {
+            reason: KeepReason::ContentDiffers,
+        })
+        .unwrap();
+        assert_eq!(json["reason"]["kind"], "contentDiffers");
+    }
+
+    #[test]
+    fn a_log_failure_outranks_a_keeper_failure_as_the_stop_reason() {
+        let items = [item(0), item(1)];
+        let keep = keep_spec();
+        let mut fake = Fake::default();
+        fake.keep_verifies
+            .push_back(Err(KeepReason::ContentDiffers));
+        let dir = journal_dir();
+        let (mut journal, _) = Journal::open(dir.path()).unwrap();
+        // intent는 쓰고, KeepFailed 결과(outcome)를 쓰다가 실패한다.
+        journal.fail_after_for_test(1);
+        let job = JobId::new().unwrap();
+        let result = run(
+            &items,
+            Some(&keep),
+            &mut fake,
+            &mut journal,
+            &job,
+            &AtomicBool::new(false),
+            |_, _| {},
+        );
+        assert_eq!(result.stopped, Some(Stopped::LogFailed));
+        assert!(result.items[0].log_failed);
+        let failed = Status::KeepFailed {
+            reason: KeepReason::ContentDiffers,
+        };
+        assert_eq!(
+            statuses(&result),
+            [failed.clone(), failed],
+            "실제 상태는 그대로"
+        );
+        assert!(fake.calls.is_empty());
+        drop(journal);
+        // 결과를 못 남긴 intent는 다음에 열 때 "확인 필요"로 복구된다.
+        let (_, report) = Journal::open(dir.path()).unwrap();
+        assert_eq!(report.recovered, 1);
+    }
+
+    #[test]
+    fn cancel_right_after_hashing_stops_before_the_first_intent() {
+        let items = [item(0)];
+        let keep = keep_spec();
+        let cancel: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
+        // 해시가 끝나는 순간 취소가 들어왔다(가짜 단계가 begin에서 켠다).
+        struct CancelOnBegin(Fake, &'static AtomicBool);
+        impl Steps for CancelOnBegin {
+            fn recheck(&mut self, item: &Approved) -> Result<Cleared, Verdict> {
+                self.0.recheck(item)
+            }
+            fn recycle(&mut self, item: &Approved) -> Call {
+                self.0.recycle(item)
+            }
+            fn observe(&mut self, item: &Approved, c: &Cleared, call: &Call) -> Observed {
+                self.0.observe(item, c, call)
+            }
+            fn keep_begin(&mut self, keep: &KeepSpec, cancel: &AtomicBool) -> Result<(), Begin> {
+                self.1.store(true, Ordering::Relaxed);
+                self.0.keep_begin(keep, cancel)
+            }
+            fn keep_verify(&mut self, k: &KeepSpec, d: Option<FileId>) -> Result<(), KeepReason> {
+                self.0.keep_verify(k, d)
+            }
+        }
+        let mut steps = CancelOnBegin(Fake::default(), cancel);
+        let dir = journal_dir();
+        let (mut journal, _) = Journal::open(dir.path()).unwrap();
+        let job = JobId::new().unwrap();
+        let result = run(
+            &items,
+            Some(&keep),
+            &mut steps,
+            &mut journal,
+            &job,
+            cancel,
+            |_, _| {},
+        );
+        assert_eq!(result.stopped, Some(Stopped::Cancelled));
+        assert_eq!(statuses(&result), [Status::NotAttempted]);
+        drop(journal);
+        let text = std::fs::read_to_string(dir.path().join(journal::LOG_FILE)).unwrap_or_default();
+        assert!(intents_of(&text).is_empty(), "intent 0줄");
+        assert!(steps.0.calls.is_empty());
+    }
+
+    #[test]
+    fn cancel_during_a_failed_recheck_is_reported_in_keep_batches() {
+        let items = [item(0)];
+        let keep = keep_spec();
+        let cancel: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
+        struct CancelOnRecheck(Fake, &'static AtomicBool);
+        impl Steps for CancelOnRecheck {
+            fn recheck(&mut self, _: &Approved) -> Result<Cleared, Verdict> {
+                self.1.store(true, Ordering::Relaxed);
+                Err(Verdict::Changed(ChangeReason::Size))
+            }
+            fn recycle(&mut self, item: &Approved) -> Call {
+                self.0.recycle(item)
+            }
+            fn observe(&mut self, item: &Approved, c: &Cleared, call: &Call) -> Observed {
+                self.0.observe(item, c, call)
+            }
+            fn keep_begin(&mut self, keep: &KeepSpec, cancel: &AtomicBool) -> Result<(), Begin> {
+                self.0.keep_begin(keep, cancel)
+            }
+            fn keep_verify(&mut self, k: &KeepSpec, d: Option<FileId>) -> Result<(), KeepReason> {
+                self.0.keep_verify(k, d)
+            }
+        }
+        let mut steps = CancelOnRecheck(Fake::default(), cancel);
+        let dir = journal_dir();
+        let (mut journal, _) = Journal::open(dir.path()).unwrap();
+        let job = JobId::new().unwrap();
+        let result = run(
+            &items,
+            Some(&keep),
+            &mut steps,
+            &mut journal,
+            &job,
+            cancel,
+            |_, _| {},
+        );
+        assert_eq!(result.stopped, Some(Stopped::Cancelled));
+        assert_eq!(
+            statuses(&result),
+            [Status::Changed {
+                reason: ChangeReason::Size
+            }]
+        );
     }
 }

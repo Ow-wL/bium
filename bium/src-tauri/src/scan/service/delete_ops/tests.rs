@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::delete::fileinfo::{self, FileId};
+use crate::delete::keep::KeepReason;
 use crate::delete::outcome::{CheckReason, FailReason};
 use crate::delete::policy::real_path;
 use crate::scan::ROOT_ID;
@@ -150,6 +151,14 @@ impl Fixture {
         }
         ticket.finish(&result);
     }
+
+    /// `run`과 같되 배치 결과를 직접 고친다.
+    fn run_with(&self, targets: &[Target], result: BatchResult) {
+        let view = self.prepare(targets).unwrap();
+        let mut ticket =
+            begin_delete(&self.service, self.scan_id, self.generation(), view.plan_id).unwrap();
+        ticket.finish(&result);
+    }
 }
 
 /// 다른 노드를 흉내 내는 가짜 파일 ID.
@@ -191,6 +200,7 @@ fn batch(items: Vec<(u32, Status)>) -> BatchResult {
             })
             .collect(),
         stopped: None,
+        keep_after: None,
     }
 }
 
@@ -935,9 +945,12 @@ fn dup_prepare_stores_a_plan_with_the_keeper() {
     let inner = f.service.lock();
     let plan = inner.plan.as_ref().unwrap();
     let kept = plan.keep.as_ref().unwrap();
-    assert_eq!(kept.path, f.root.join(r"dup\a.bin"));
-    assert_eq!(kept.snapshot.facts.id, f.file_id(r"dup\a.bin"));
-    assert_eq!(kept.hash, *blake3::hash(&vec![7u8; 120 * 1024]).as_bytes());
+    assert_eq!(kept.spec.path, f.root.join(r"dup\a.bin"));
+    assert_eq!(kept.spec.snapshot.facts.id, f.file_id(r"dup\a.bin"));
+    assert_eq!(
+        kept.spec.hash,
+        *blake3::hash(&vec![7u8; 120 * 1024]).as_bytes()
+    );
     assert_eq!(plan.entries.len(), 2);
     drop(inner);
     // 다른 탭의 준비는 남길 파일이 없다.
@@ -1121,20 +1134,37 @@ fn a_file_rewritten_after_hashing_is_caught_by_the_change_time() {
 }
 
 #[test]
-fn dup_plans_do_not_run_before_the_keep_guard_exists() {
-    let f = dup_fixture();
-    let view = f.prepare_dup("a.bin", &["b.bin"]).unwrap();
-    let ticket = begin_delete(&f.service, f.scan_id, f.generation(), view.plan_id).unwrap();
-    let (journal, ctx, _) = open_for_delete(&f.app_dir, &ticket).unwrap();
-    let events = std::sync::Mutex::new(Vec::new());
-    run_delete_worker(ticket, ctx, journal, |e| events.lock().unwrap().push(e));
-    let events = events.into_inner().unwrap();
-    assert!(matches!(
-        events[..],
-        [DeleteEvent::Failed {
-            error: DeleteError::CannotStart
-        }]
-    ));
-    assert!(f.root.join(r"dup\b.bin").exists());
-    assert!(!f.service.status().deleting, "슬롯이 풀렸다");
+fn a_keeper_failure_clears_the_duplicate_result_even_when_nothing_moved() {
+    let f = Fixture::new();
+    let big = f.node("big.bin");
+    f.set_duplicates(vec![(
+        300,
+        vec![(big, f.file_id("big.bin")), (900, fake_id(1))],
+    )]);
+    f.run(
+        &[node(big)],
+        vec![(
+            0,
+            Status::KeepFailed {
+                reason: KeepReason::ContentDiffers,
+            },
+        )],
+        false,
+    );
+    assert_eq!(f.dup_status(), DupStatus::Cleared);
+}
+
+#[test]
+fn a_keeper_check_failing_after_the_last_move_clears_the_result() {
+    let f = Fixture::new();
+    let big = f.node("big.bin");
+    f.set_duplicates(vec![(
+        300,
+        vec![(big, f.file_id("big.bin")), (900, fake_id(1))],
+    )]);
+    let mut result = batch(vec![(0, recycled("6"))]);
+    result.keep_after = Some(KeepReason::Moved);
+    f.run_with(&[node(big)], result);
+    assert_eq!(f.dup_status(), DupStatus::Cleared);
+    assert_eq!(f.root_size(), 20, "옮긴 파일은 트리에서 빠진다");
 }

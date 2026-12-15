@@ -163,6 +163,7 @@ impl Journal {
         seq: u32,
         path: &Path,
         facts: &FileFacts,
+        keep: Option<(&Path, FileId)>,
     ) -> io::Result<()> {
         let mut record = json!({
             "phase": "intent",
@@ -177,6 +178,13 @@ impl Journal {
         if path.to_str().is_none() {
             // UTF-16로 짝이 맞지 않는 문자가 있어 경로를 정확히 옮겨 적지 못했다. 파일 ID로 찾을 수 있다.
             record["pathLossy"] = json!(true);
+        }
+        if let Some((keep_path, keep_id)) = keep {
+            // 중복 정리: 이 파일과 내용이 같아 남긴 파일(v0.6 설계 3장 6). 복구는 이 필드를 보지 않는다.
+            record["keep"] = json!({
+                "path": keep_path.to_string_lossy(),
+                "fileId": file_id_text(keep_id),
+            });
         }
         self.append(&record)
     }
@@ -603,7 +611,7 @@ not json
             let (mut j, report) = Journal::open(&dir).unwrap();
             assert_eq!(report, Report::default());
             let path = Path::new(r"C:\사용자\문서\보고서.txt");
-            j.intent(&job, 0, path, &facts()).unwrap();
+            j.intent(&job, 0, path, &facts(), None).unwrap();
             j.outcome(
                 &job,
                 0,
@@ -614,7 +622,7 @@ not json
                 Some(facts().id),
             )
             .unwrap();
-            j.intent(&job, 1, path, &facts()).unwrap();
+            j.intent(&job, 1, path, &facts(), None).unwrap();
             j.outcome(
                 &job,
                 1,
@@ -656,7 +664,8 @@ not json
         let job = JobId::new().unwrap();
         {
             let (mut j, _) = Journal::open(&dir).unwrap();
-            j.intent(&job, 0, Path::new(r"C:\a.txt"), &facts()).unwrap();
+            j.intent(&job, 0, Path::new(r"C:\a.txt"), &facts(), None)
+                .unwrap();
             // 여기서 앱이 꺼졌다고 본다(outcome 없음).
         }
         let (j, report) = Journal::open(&dir).unwrap();
@@ -682,12 +691,57 @@ not json
     }
 
     #[test]
+    fn old_and_new_intent_lines_mix_and_recover_alike() {
+        use crate::delete::keep::KeepReason;
+        let dir = temp_dir("mixed");
+        let job = JobId::new().unwrap();
+        let keep_id = FileId {
+            volume: 7,
+            id: [9; 16],
+        };
+        {
+            let (mut j, _) = Journal::open(&dir).unwrap();
+            // v0.5 줄(남길 파일 없음)과 v0.6 줄(남길 파일 있음)이 한 파일에 섞인다.
+            j.intent(&job, 0, Path::new(r"C:\a.txt"), &facts(), None)
+                .unwrap();
+            j.outcome(&job, 0, &Status::NotAttempted, None, None)
+                .unwrap();
+            let keep = Some((Path::new(r"C:\keep.txt"), keep_id));
+            j.intent(&job, 1, Path::new(r"C:\b.txt"), &facts(), keep)
+                .unwrap();
+            let failed = Status::KeepFailed {
+                reason: KeepReason::ContentDiffers,
+            };
+            j.outcome(&job, 1, &failed, None, None).unwrap();
+            // 결과 없는 신형 intent: 앱이 꺼졌다.
+            j.intent(&job, 2, Path::new(r"C:\c.txt"), &facts(), keep)
+                .unwrap();
+        }
+        let (j, report) = Journal::open(&dir).unwrap();
+        assert_eq!(report.recovered, 1, "keepFailed 결과는 끝난 항목이다");
+        drop(j);
+        let records = lines(&dir, LOG_FILE);
+        assert!(records[0].get("keep").is_none());
+        assert_eq!(records[2]["keep"]["path"], r"C:\keep.txt");
+        assert_eq!(records[3]["result"]["status"], "keepFailed");
+        let last = records.last().unwrap();
+        assert_eq!(last["phase"], "recovered");
+        assert_eq!(last["seq"], 2);
+        assert_eq!(
+            last["keep"], records[4]["keep"],
+            "남길 파일도 함께 옮겨 적는다"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn truncated_outcome_is_cut_and_its_intent_recovered() {
         let dir = temp_dir("tail");
         let job = JobId::new().unwrap();
         {
             let (mut j, _) = Journal::open(&dir).unwrap();
-            j.intent(&job, 0, Path::new(r"C:\a.txt"), &facts()).unwrap();
+            j.intent(&job, 0, Path::new(r"C:\a.txt"), &facts(), None)
+                .unwrap();
         }
         // outcome을 쓰다가 끊긴 상태를 흉내 낸다.
         let mut f = OpenOptions::new()
@@ -755,8 +809,14 @@ not json
     fn log_cannot_be_written_by_others_while_open() {
         let dir = temp_dir("share");
         let (mut j, _) = Journal::open(&dir).unwrap();
-        j.intent(&JobId::new().unwrap(), 0, Path::new(r"C:\a.txt"), &facts())
-            .unwrap();
+        j.intent(
+            &JobId::new().unwrap(),
+            0,
+            Path::new(r"C:\a.txt"),
+            &facts(),
+            None,
+        )
+        .unwrap();
         assert!(fs::read(dir.join(LOG_FILE)).is_ok(), "읽기는 된다");
         let write = OpenOptions::new().append(true).open(dir.join(LOG_FILE));
         assert_eq!(
@@ -774,7 +834,8 @@ not json
         let (mut j, _) = Journal::open(&dir).unwrap();
         assert!(!j.rotate_if_over(0).unwrap(), "기록 파일이 아직 없음");
 
-        j.intent(&job, 0, Path::new(r"C:\a.txt"), &facts()).unwrap();
+        j.intent(&job, 0, Path::new(r"C:\a.txt"), &facts(), None)
+            .unwrap();
         assert!(!j.rotate_if_over(0).unwrap(), "끝나지 않은 intent가 있음");
         j.outcome(&job, 0, &Status::NotAttempted, None, None)
             .unwrap();
@@ -785,7 +846,8 @@ not json
         assert_eq!(phases(&dir, ROTATED_FILE), ["intent", "outcome"]);
 
         // 다음 쓰기 때 새 현재 기록을 만든다.
-        j.intent(&job, 1, Path::new(r"C:\b.txt"), &facts()).unwrap();
+        j.intent(&job, 1, Path::new(r"C:\b.txt"), &facts(), None)
+            .unwrap();
         assert_eq!(phases(&dir, LOG_FILE), ["intent"]);
         drop(j);
         fs::remove_dir_all(&dir).unwrap();
@@ -796,7 +858,8 @@ not json
         let dir = temp_dir("rotate-keep");
         let job = JobId::new().unwrap();
         let (mut j, _) = Journal::open(&dir).unwrap();
-        j.intent(&job, 0, Path::new(r"C:\a.txt"), &facts()).unwrap();
+        j.intent(&job, 0, Path::new(r"C:\a.txt"), &facts(), None)
+            .unwrap();
         j.outcome(&job, 0, &Status::NotAttempted, None, None)
             .unwrap();
         // 덮어쓸 회전본에 끝나지 않은 intent가 있는 상황(예: recovered 쓰기 실패)을 흉내 낸다.

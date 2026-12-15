@@ -8,6 +8,7 @@ use super::fileinfo::{self, FileId};
 use super::path;
 use super::snapshot::{self, ChangeReason, Snapshot, TakeError};
 use super::{BlockReason, check::Verdict};
+use crate::delete::keep::KeepReason;
 use serde::Serialize;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -39,6 +40,8 @@ pub enum Status {
     },
     /// 앞 항목에서 멈추거나 취소해 시도하지 않았다.
     NotAttempted,
+    /// 중복 정리에서 남길 파일을 확인하지 못해 호출하지 않았다(v0.6 설계 3장). 파일은 손대지 않았다.
+    KeepFailed { reason: KeepReason },
 }
 
 /// 경로를 표시용 문자열로 적는다. 짝이 맞지 않는 UTF-16이 있어도 실패하지 않는다(그 글자만 대체 문자).
