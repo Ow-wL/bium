@@ -209,6 +209,22 @@ struct DupDone {
     dup_id: u64,
     scan_id: ScanId,
     groups: Vec<FoundGroup>,
+    /// 지금 그룹에 맞춘 요약. 삭제를 반영하면 번호와 함께 다시 계산한다.
+    summary: DupSummary,
+}
+
+/// 지금 중복 찾기 결과의 상태(화면이 다시 그려질 때 이어 보이기 위해).
+/// JSON 모양: `{ "kind": "done", "summary": {...} }`, `{ "kind": "none" }`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DupStatus {
+    /// 결과가 없다(찾은 적 없음, 새 스캔·새 찾기로 지움).
+    None,
+    Done {
+        summary: DupSummary,
+    },
+    /// 삭제 결과를 확인할 수 없어 결과를 지웠다(v0.6 설계 4장). 다시 찾아야 한다.
+    Cleared,
 }
 
 /// 중복 찾기 시작이 허락됐을 때 받는 것. 후보는 잠금 안에서 복사해 두었다(트리를 붙잡지 않는다).
@@ -252,6 +268,8 @@ struct Inner {
     next_dup_id: u64,
     dup_running: Option<DupRunning>,
     dup_last: Option<DupDone>,
+    /// 삭제 반영이 중복 결과를 지웠다(화면 알림용). 새 스캔·새 찾기를 시작하면 내린다.
+    dup_cleared: bool,
     /// 디스크 작업 스레드의 생존 표시. 예약마다 복제본을 작업에 넘기고, 작업 스레드가 실제로 끝나 복제본이
     /// 버려지면 참조 수가 줄어든다. 예약이 지워졌어도(새 스캔이 측정을 취소) 스레드가 돌고 있으면 센다.
     workers: Arc<()>,
@@ -312,6 +330,7 @@ impl ScanService {
             dup.cancel.store(true, Ordering::Relaxed);
         }
         inner.dup_last = None;
+        inner.dup_cleared = false;
         inner.next_scan_id += 1;
         let scan_id = inner.next_scan_id;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -654,6 +673,7 @@ impl ScanService {
         });
         // 새로 찾기 시작하면 이전 결과는 버린다.
         inner.dup_last = None;
+        inner.dup_cleared = false;
         Ok(DupReservation {
             dup_id,
             scan_id,
@@ -710,6 +730,7 @@ impl ScanService {
                     dup_id,
                     scan_id,
                     groups: outcome.groups,
+                    summary: summary.clone(),
                 });
                 Some(DupEvent::Finished { dup_id, summary })
             }
@@ -756,6 +777,24 @@ impl ScanService {
                 dup_id, group, found, offset, limit, dirs,
             ))
         })
+    }
+
+    /// `scan_id` 화면이 이어 보일 중복 찾기 결과.
+    pub fn duplicate_status(&self, scan_id: ScanId) -> DupStatus {
+        let inner = self.lock();
+        let current =
+            inner.running.is_none() && inner.last.as_ref().is_some_and(|c| c.scan_id == scan_id);
+        if !current {
+            return DupStatus::None;
+        }
+        match &inner.dup_last {
+            Some(done) if done.scan_id == scan_id => DupStatus::Done {
+                summary: done.summary.clone(),
+            },
+            Some(_) => DupStatus::None,
+            None if inner.dup_cleared => DupStatus::Cleared,
+            None => DupStatus::None,
+        }
     }
 
     /// 중복 찾기 결과가 지금 유효할 때만(작업 번호와 그 스캔이 모두 현재) `f`를 실행한다.

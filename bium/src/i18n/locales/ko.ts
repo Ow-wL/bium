@@ -258,6 +258,7 @@ export const ko = {
       readFailed: "읽기 실패 {{n}}",
     },
     cancelled: "중복 찾기를 취소했습니다. 중간 결과는 버렸습니다.",
+    cleared: "삭제 결과를 모두 확인하지 못해 중복 찾기 결과를 지웠습니다. 다시 찾아 주세요.",
     groupsTitle: "중복 그룹",
     groupsShown: "낭비 용량이 큰 순서로 {{shown}} / {{total}}개",
     columns: {

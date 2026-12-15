@@ -144,8 +144,8 @@ export function ScanResult({
           className="result-panel"
           hidden={tab !== "duplicates"}
         >
-          {/* 삭제로 결과가 바뀌면 중복 찾기 결과는 무효가 된다(Rust도 지운다). 처음 상태로 돌아간다. */}
-          <DupView key={del.epoch} scanId={scanId} />
+          {/* 삭제가 끝날 때마다 Rust의 중복 결과를 다시 읽는다(옮긴 파일만 빠진 새 결과, 또는 지워짐). */}
+          <DupView scanId={scanId} runs={del.runs} />
         </div>
       )}
       <DeleteDialog api={del} />

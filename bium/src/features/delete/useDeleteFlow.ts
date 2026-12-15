@@ -50,6 +50,11 @@ export interface DeleteFlowApi {
    * (Rust의 결과 세대를 그대로 쓰지 않는 이유: 화면이 처음 세대를 알기 전후로 두 번 받지 않으려고.)
    */
   epoch: number;
+  /**
+   * 삭제 실행이 끝날 때마다 1씩 는다(세대가 그대로여도). 중복 탭은 이때 Rust의 중복 결과를 다시 읽는다:
+   * 옮긴 파일이 없어도 기록 실패 등으로 결과가 지워질 수 있다(v0.6 설계 4장).
+   */
+  runs: number;
   /** 본 결과에 반영하지 못한 삭제가 있었다(다시 스캔 안내). */
   outdated: boolean;
   /** 실행을 시작할 때 기록에서 "확인 필요"로 표시한 지난 항목 수. */
@@ -77,6 +82,7 @@ export function useDeleteFlow(
 ): DeleteFlowApi {
   const [flow, setFlow] = useState<Flow>(initialDeleting ? { phase: "detached" } : { phase: "idle" });
   const [epoch, setEpoch] = useState(0);
+  const [runs, setRuns] = useState(0);
   const [outdated, setOutdated] = useState(false);
   const [recovered, setRecovered] = useState(0);
   const [closeWarned, setCloseWarned] = useState(false);
@@ -100,6 +106,7 @@ export function useDeleteFlow(
     generationRef.current = status.generation;
     if (known !== null && known !== status.generation) {
       setEpoch((e) => e + 1);
+      setRuns((r) => r + 1);
       if (status.lastSummary) onSummaryRef.current(status.lastSummary);
     }
     setOutdated(status.outdated);
@@ -205,6 +212,7 @@ export function useDeleteFlow(
             generationRef.current = generation;
             setEpoch((e) => e + 1);
           }
+          setRuns((r) => r + 1);
           if (summary) onSummaryRef.current(summary);
           setFlow({ phase: "result", plan, result });
           // "일부 오래됨" 표시는 상태에만 있다.
@@ -255,7 +263,7 @@ export function useDeleteFlow(
     setRecovered(0);
   }, []);
 
-  return { flow, epoch, outdated, recovered, closeWarned, request, execute, cancel, close };
+  return { flow, epoch, runs, outdated, recovered, closeWarned, request, execute, cancel, close };
 }
 
 /** 스캔 결과 화면 안의 목록들이 삭제 흐름을 함께 쓴다. */

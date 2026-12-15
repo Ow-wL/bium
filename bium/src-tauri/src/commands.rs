@@ -9,8 +9,8 @@ use crate::scan::locations::{self, ChainError, Environment, LocationKind, Locati
 use crate::scan::recommend::{AgePeriod, RecList};
 use crate::scan::reveal::RevealError;
 use crate::scan::service::{
-    self, DeleteError, DeleteEvent, DupError, DupEvent, ExecStarted, LogStatus, MeasureError,
-    PlanView, ScanEvent, ScanId, ScanService, ScanStatus, StartError, Target,
+    self, DeleteError, DeleteEvent, DupError, DupEvent, DupStatus, ExecStarted, LogStatus,
+    MeasureError, PlanView, ScanEvent, ScanId, ScanService, ScanStatus, StartError, Target,
 };
 use crate::scan::system_paths;
 use crate::scan::treemap::Treemap;
@@ -271,6 +271,12 @@ pub async fn get_duplicate_groups(
     service: State<'_, Arc<ScanService>>,
 ) -> Result<DupGroupPage, DupError> {
     service.duplicate_groups(dup_id, offset, limit)
+}
+
+/// 지금 화면(`scan_id`)이 이어 보일 중복 찾기 결과. 삭제를 반영한 뒤와 화면을 다시 그릴 때 부른다.
+#[tauri::command]
+pub fn get_duplicate_status(scan_id: ScanId, service: State<'_, Arc<ScanService>>) -> DupStatus {
+    service.duplicate_status(scan_id)
 }
 
 /// 한 그룹의 파일 목록. 탐색기에서 보기는 기존 `reveal_item`에 파일의 항목 ID를 넘긴다.

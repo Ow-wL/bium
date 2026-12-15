@@ -259,6 +259,7 @@ export const en = {
       readFailed: "read failed {{n}}",
     },
     cancelled: "Duplicate search cancelled. Partial results were discarded.",
+    cleared: "The duplicate results were cleared because the delete results could not all be confirmed. Please search again.",
     groupsTitle: "Duplicate groups",
     groupsShown: "{{shown}} of {{total}}, most wasted space first",
     columns: {

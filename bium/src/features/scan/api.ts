@@ -415,6 +415,13 @@ export function getDuplicateGroups(dupId: number, offset: number, limit: number)
 }
 
 /** 한 그룹의 파일. 실패: { kind: "staleScan" | "invalidGroup" } */
+/** 화면이 이어 보일 중복 찾기 결과. `cleared`: 삭제 결과를 확인할 수 없어 Rust가 결과를 지웠다(다시 찾아야 함). */
+export type DupStatus = { kind: "none" } | { kind: "done"; summary: DupSummary } | { kind: "cleared" };
+
+export function getDuplicateStatus(scanId: ScanId): Promise<DupStatus> {
+  return invoke<DupStatus>("get_duplicate_status", { scanId });
+}
+
 export function getDuplicateFiles(dupId: number, group: number, offset: number, limit: number): Promise<DupFilePage> {
   return invoke<DupFilePage>("get_duplicate_files", { dupId, group, offset, limit });
 }

@@ -14,6 +14,7 @@ use super::category::FileCategory;
 use super::recommend::Caution;
 use super::system_paths::{SystemDirs, is_within, same_path};
 use super::{NodeId, NodeKind, ScanTree, is_cloud_not_local};
+use crate::delete::fileinfo::FileId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
@@ -250,6 +251,11 @@ pub struct FoundFile {
     pub links: u32,
     /// 같은 파일(같은 파일 ID)을 가리키는 이 스캔 안의 다른 경로 수. 중복으로 세지 않는다(F-DUP-5).
     pub other_paths: u32,
+    /// 해시할 때의 볼륨 일련번호 + 128비트 파일 ID. 지울 때 "그 파일"인지 대조한다(v0.6 설계 2장).
+    pub file_id: FileId,
+    /// 해시할 때의 변경 시각(FILETIME 원값). 내용을 쓰면 바뀐다.
+    #[cfg_attr(not(test), expect(dead_code, reason = "v0.6 ② 준비·③ 실행에서 읽는다"))]
+    pub change_time: i64,
 }
 
 /// 내용이 같은 서로 다른 파일 2개 이상.
@@ -257,6 +263,9 @@ pub struct FoundFile {
 pub struct FoundGroup {
     pub size: u64,
     pub files: Vec<FoundFile>,
+    /// 전체 해시(blake3). 남길 파일을 실행 직전에 다시 해시해 비교한다(F-DUP-7).
+    #[cfg_attr(not(test), expect(dead_code, reason = "v0.6 ② 준비·③ 실행에서 읽는다"))]
+    pub hash: [u8; 32],
 }
 
 impl FoundGroup {
@@ -337,7 +346,7 @@ pub fn find(
             reporter.state.bytes_done += read;
             reporter.maybe(&mut progress);
         }
-        head_groups.extend(split_by_hash(entries));
+        head_groups.extend(split_by_hash(entries).into_iter().map(|(_, group)| group));
     }
 
     // 3단계: 전체. 다시 열 때마다 처음 본 파일 ID와 같은지 확인한다.
@@ -378,9 +387,10 @@ pub fn find(
             }
             reporter.maybe(&mut progress);
         }
-        for entries in split_by_hash(hashed) {
+        for (hash, entries) in split_by_hash(hashed) {
             outcome.groups.push(FoundGroup {
                 size: entries[0].cand.size,
+                hash,
                 files: entries
                     .into_iter()
                     .map(|e| FoundFile {
@@ -390,6 +400,11 @@ pub fn find(
                         attributes: e.cand.attributes,
                         links: e.links,
                         other_paths: e.other_paths,
+                        file_id: FileId {
+                            volume: e.key.volume,
+                            id: e.key.id,
+                        },
+                        change_time: e.changed,
                     })
                     .collect(),
             });
@@ -400,18 +415,61 @@ pub fn find(
     for group in &mut outcome.groups {
         group.files.sort_by_key(|f| f.id);
     }
-    // 낭비 용량이 큰 순, 같으면 크기, 그다음 첫 파일 ID(결과가 매번 같게).
-    outcome.groups.sort_by(|a, b| {
+    sort_groups(&mut outcome.groups);
+    Some(outcome)
+}
+
+/// 낭비 용량이 큰 순, 같으면 크기, 그다음 첫 파일 ID(결과가 매번 같게).
+fn sort_groups(groups: &mut [FoundGroup]) {
+    groups.sort_by(|a, b| {
         b.wasted()
             .cmp(&a.wasted())
             .then(b.size.cmp(&a.size))
             .then(a.files[0].id.cmp(&b.files[0].id))
     });
-    Some(outcome)
+}
+
+/// 휴지통으로 옮긴 파일을 중복 결과에서 뺀 결과(v0.6 설계 4장).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// 옮긴 파일 중 중복 결과에 있는 것이 없다.
+    Unchanged,
+    /// 뺐다. 그룹이 줄거나 없어졌고 순서를 다시 정했다.
+    Updated,
+    /// 같은 노드인데 파일 ID가 해시 때와 다르다: 어느 파일을 뺐는지 입증할 수 없다. 결과를 버려야 한다.
+    Mismatch,
+}
+
+/// 옮긴 파일(노드 ID, 승인한 파일 ID)을 그룹에서 뺀다. 서로 다른 파일이 2개 미만이 된 그룹은 없애고
+/// 낭비 용량 순서를 다시 정한다. 하나라도 파일 ID가 맞지 않으면 아무것도 바꾸지 않고 `Mismatch`.
+pub fn remove_recycled(groups: &mut Vec<FoundGroup>, removed: &[(NodeId, FileId)]) -> Removal {
+    let mut hits: Vec<(usize, usize)> = Vec::new();
+    for &(node, file_id) in removed {
+        for (g, group) in groups.iter().enumerate() {
+            if let Some(f) = group.files.iter().position(|f| f.id == node) {
+                if group.files[f].file_id != file_id {
+                    return Removal::Mismatch;
+                }
+                hits.push((g, f));
+            }
+        }
+    }
+    if hits.is_empty() {
+        return Removal::Unchanged;
+    }
+    // 뒤에서부터 지워야 앞 번호가 그대로다.
+    hits.sort_unstable();
+    hits.dedup();
+    for &(g, f) in hits.iter().rev() {
+        groups[g].files.remove(f);
+    }
+    groups.retain(|g| g.files.len() >= 2);
+    sort_groups(groups);
+    Removal::Updated
 }
 
 /// 해시가 같은 것끼리 묶고 2개 이상인 묶음만 남긴다. 묶음 안의 순서는 들어온 순서를 지킨다.
-fn split_by_hash(entries: Vec<(Entry, [u8; 32])>) -> Vec<Vec<Entry>> {
+fn split_by_hash(entries: Vec<(Entry, [u8; 32])>) -> Vec<([u8; 32], Vec<Entry>)> {
     let mut order: Vec<[u8; 32]> = Vec::new();
     let mut by_hash: HashMap<[u8; 32], Vec<Entry>> = HashMap::new();
     for (entry, hash) in entries {
@@ -425,8 +483,8 @@ fn split_by_hash(entries: Vec<(Entry, [u8; 32])>) -> Vec<Vec<Entry>> {
     }
     order
         .into_iter()
-        .filter_map(|hash| by_hash.remove(&hash))
-        .filter(|group| group.len() >= 2)
+        .filter_map(|hash| by_hash.remove(&hash).map(|group| (hash, group)))
+        .filter(|(_, group)| group.len() >= 2)
         .collect()
 }
 
@@ -794,6 +852,19 @@ impl DupSummary {
     }
 }
 
+impl DupSummary {
+    /// 삭제를 반영한 뒤의 요약: 새 번호와 그룹·파일 수·낭비 용량만 다시 센다(탐색 범위 정보는 그대로).
+    pub fn after_removal(&self, dup_id: u64, groups: &[FoundGroup]) -> Self {
+        Self {
+            dup_id,
+            group_count: groups.len() as u64,
+            file_count: groups.iter().map(|g| g.files.len() as u64).sum(),
+            wasted: groups.iter().map(FoundGroup::wasted).sum(),
+            ..self.clone()
+        }
+    }
+}
+
 /// 후보에서 요약에 필요한 수만 떼어 둔 것(후보 자체는 작업 스레드로 넘어간다).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CandidateCounts {
@@ -1035,6 +1106,14 @@ mod tests {
         got.sort();
         assert_eq!(got, ["a1.bin", "a2-renamed.dat"]);
         assert_eq!(group.wasted(), 200 * KB as u64);
+        // 해시 때의 값이 결과에 남는다(v0.6: 지울 때 같은 파일인지 대조, 남길 파일 다시 해시).
+        assert_eq!(group.hash, *blake3::hash(&a).as_bytes());
+        for file in &group.files {
+            let (facts, _) = crate::delete::fileinfo::inspect(&file.path).unwrap();
+            assert_eq!(file.file_id, facts.id);
+            assert_eq!(file.change_time, facts.change_time);
+        }
+        assert_ne!(group.files[0].file_id, group.files[1].file_id);
         assert_eq!(outcome.skipped.total(), 0);
         // 앞부분 3개(16 KiB씩) + 전체 3개(200 KB씩, 앞부분이 같으므로 셋 다)
         assert_eq!(outcome.bytes_read, 3 * 16 * KB as u64 + 3 * 200 * KB as u64);

@@ -7,6 +7,7 @@
 //!
 //! 화면은 경로를 보내지 않는다. 대상은 항상 ID(`Target`)다.
 
+use super::super::duplicates::{self, Removal};
 use super::super::{NodeId, NodeKind, ScanTree};
 use super::{Inner, ScanId, ScanService, ScanSummary};
 use crate::delete::BlockReason;
@@ -659,8 +660,13 @@ fn resolve(inner: &Inner, tree: &ScanTree, target: Target) -> Result<Resolved, D
 /// 실행 결과를 서비스 상태에 반영한다. 새 세대와(본 결과가 그대로면) 새 요약을 돌려준다.
 fn apply(inner: &mut Inner, plan: &StoredPlan, items: &[ItemResult]) -> (u64, Option<ScanSummary>) {
     let mut removed_nodes = Vec::new();
+    // 옮긴 노드와 승인한 파일 ID. 중복 결과에서 같은 파일만 뺀다.
+    let mut recycled: Vec<(NodeId, FileId)> = Vec::new();
+    // 중복 결과를 믿을 수 없게 됐다(v0.6 설계 4장 1): 결과를 모름, 기록 실패, 노드와 대응을 입증하지 못한 이동.
+    let mut dup_invalid = false;
     let mut changed = false;
     for item in items {
+        dup_invalid |= item.log_failed;
         // `seq`는 준비 때 0부터 차례로 붙였다(잠금 안이므로 선형 검색을 피한다).
         let Some(entry) = plan
             .entries
@@ -673,13 +679,20 @@ fn apply(inner: &mut Inner, plan: &StoredPlan, items: &[ItemResult]) -> (u64, Op
             Status::Recycled { .. } => {
                 changed = true;
                 match entry.node {
-                    Some(node) => removed_nodes.push(node),
+                    Some(node) => {
+                        removed_nodes.push(node);
+                        recycled.push((node, entry.snapshot.facts.id));
+                    }
                     // 임시 폴더 목록으로만 지운 파일: 본 결과의 어느 노드인지 입증되지 않았다.
-                    None => inner.outdated = true,
+                    None => {
+                        inner.outdated = true;
+                        dup_invalid = true;
+                    }
                 }
             }
             Status::NeedsCheck { .. } => {
                 changed = true;
+                dup_invalid = true;
                 inner.pending.push(Pending {
                     id: entry.snapshot.facts.id,
                     path: entry.path.clone(),
@@ -688,14 +701,14 @@ fn apply(inner: &mut Inner, plan: &StoredPlan, items: &[ItemResult]) -> (u64, Op
             _ => {}
         }
     }
+    apply_to_duplicates(inner, plan.scan_id, dup_invalid, &recycled);
     if !changed {
         return (
             inner.generation,
             inner.last.as_ref().map(|c| c.summary.clone()),
         );
     }
-    // 휴지통으로 옮긴 파일이 있거나 결과를 모르는 파일이 있다: 중복·측정 결과는 통째로 무효다.
-    inner.dup_last = None;
+    // 측정 결과는 통째로 무효다(임시 폴더 목록은 파일 ID로 노드와 맞춰 두지 않았다).
     inner.temp_entries = None;
     inner.generation += 1;
     let summary = match &mut inner.last {
@@ -707,6 +720,38 @@ fn apply(inner: &mut Inner, plan: &StoredPlan, items: &[ItemResult]) -> (u64, Op
         _ => None,
     };
     (inner.generation, summary)
+}
+
+/// 중복 결과에 삭제를 반영한다(v0.6 설계 4장). 순서: 무효화 → 갱신(새 번호) → 그대로.
+fn apply_to_duplicates(
+    inner: &mut Inner,
+    scan_id: ScanId,
+    invalid: bool,
+    recycled: &[(NodeId, FileId)],
+) {
+    let Some(done) = inner.dup_last.as_mut().filter(|d| d.scan_id == scan_id) else {
+        return;
+    };
+    let removal = if invalid {
+        Removal::Mismatch
+    } else if recycled.is_empty() {
+        Removal::Unchanged
+    } else {
+        duplicates::remove_recycled(&mut done.groups, recycled)
+    };
+    match removal {
+        Removal::Unchanged => {}
+        Removal::Updated => {
+            // 그룹 순서가 바뀌었으므로 새 번호를 준다. 화면은 번호가 바뀌면 목록을 다시 받고 선택을 지운다.
+            inner.next_dup_id += 1;
+            done.dup_id = inner.next_dup_id;
+            done.summary = done.summary.after_removal(done.dup_id, &done.groups);
+        }
+        Removal::Mismatch => {
+            inner.dup_last = None;
+            inner.dup_cleared = true;
+        }
+    }
 }
 
 fn unix_ms(time: SystemTime) -> Option<i64> {

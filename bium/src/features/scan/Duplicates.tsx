@@ -6,6 +6,7 @@ import {
   cancelDuplicates,
   getDuplicateFiles,
   getDuplicateGroups,
+  getDuplicateStatus,
   revealItem,
   startDuplicates,
   toErrorInfo,
@@ -31,16 +32,18 @@ type SearchState =
   | { status: "running"; dupId: number | null; progress: Progress | null; cancelling: boolean; startedAt: number }
   | { status: "done"; summary: DupSummary }
   | { status: "cancelled" }
-  | { status: "failed"; kind: string };
+  | { status: "failed"; kind: string }
+  /** 삭제 결과를 확인할 수 없어 Rust가 결과를 지웠다. */
+  | { status: "cleared" };
 
 /**
  * 중복 파일 탭(F-DUP-1 ~ 5, v0.4). 사용자가 "중복 찾기"를 눌러야 시작한다(파일 내용을 읽어 오래 걸릴 수 있다).
  * 읽기 전용이다. 남길 파일 고르기와 삭제는 v0.6에서 붙는다.
  */
-export function DupView({ scanId }: { scanId: ScanId }) {
+export function DupView({ scanId, runs }: { scanId: ScanId; runs: number }) {
   const { t } = useTranslation();
   const [minSize, setMinSize] = useState<MinSize>("mb1");
-  const search = useDuplicateSearch(scanId);
+  const search = useDuplicateSearch(scanId, runs);
   const { state } = search;
   const running = state.status === "running";
 
@@ -88,10 +91,39 @@ export function DupView({ scanId }: { scanId: ScanId }) {
 }
 
 /** 시작·진행·취소. 이벤트는 호출마다 새 채널로 오므로, 지난 호출의 이벤트는 요청 번호로 걸러 버린다. */
-function useDuplicateSearch(scanId: ScanId) {
+function useDuplicateSearch(scanId: ScanId, runs: number) {
   const [state, setState] = useState<SearchState>({ status: "idle" });
   const requestRef = useRef(0);
   const runningIdRef = useRef<number | null>(null);
+
+  // 처음 그릴 때와 삭제가 끝날 때마다 Rust의 중복 결과를 다시 읽는다. 번호가 바뀌었으면 새 결과로
+  // 바꾼다(목록을 다시 받고 선택이 지워진다). 그사이 새 찾기를 시작했으면 이 응답은 버린다.
+  useEffect(() => {
+    const request = requestRef.current;
+    let live = true;
+    getDuplicateStatus(scanId)
+      .then((status) => {
+        if (!live || request !== requestRef.current) return;
+        setState((prev) => {
+          if (prev.status === "running") return prev;
+          switch (status.kind) {
+            case "done":
+              return prev.status === "done" && prev.summary.dupId === status.summary.dupId
+                ? prev
+                : { status: "done", summary: status.summary };
+            case "cleared":
+              return { status: "cleared" };
+            case "none":
+              // 결과가 없는데 화면이 결과를 보이고 있으면(다른 이유로 지워짐) 처음 상태로.
+              return prev.status === "done" ? { status: "idle" } : prev;
+          }
+        });
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [scanId, runs]);
 
   function start(minSize: MinSize) {
     const request = ++requestRef.current;
@@ -201,6 +233,12 @@ function SearchStatus({ state }: { state: SearchState }) {
       );
     case "done":
       return <SummaryLines summary={state.summary} />;
+    case "cleared":
+      return (
+        <p className="dup-message muted" role="status">
+          {t("dup.cleared")}
+        </p>
+      );
   }
 }
 

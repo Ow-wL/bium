@@ -2,10 +2,13 @@
 //! 실행 결과는 가짜 `BatchResult`로 넣어 트리 반영을 확인한다(실제 휴지통 이동은 VM 통합 테스트).
 
 use super::*;
+use crate::delete::fileinfo::{self, FileId};
 use crate::delete::outcome::{CheckReason, FailReason};
 use crate::delete::policy::real_path;
 use crate::scan::ROOT_ID;
+use crate::scan::duplicates::{DupSummary, FoundFile, FoundGroup, SkipCounts};
 use crate::scan::locations::TempEntry;
+use crate::scan::service::{DupError, DupStatus};
 use crate::scan::service::{MeasureError, StartError, run_worker};
 use std::fs;
 
@@ -59,6 +62,107 @@ impl Fixture {
 
     fn root_size(&self) -> u64 {
         self.service.status().last_summary.unwrap().total_size
+    }
+
+    /// 실제 파일의 볼륨+파일 ID.
+    fn file_id(&self, rel: &str) -> FileId {
+        fileinfo::inspect(&self.root.join(rel)).unwrap().0.id
+    }
+
+    /// 중복 찾기 결과를 직접 넣는다(번호 7). 그룹은 (크기, [(노드, 파일 ID)]).
+    fn set_duplicates(&self, groups: Vec<(u64, Vec<(NodeId, FileId)>)>) {
+        let groups: Vec<FoundGroup> = groups
+            .into_iter()
+            .map(|(size, files)| FoundGroup {
+                size,
+                hash: [0; 32],
+                files: files
+                    .into_iter()
+                    .map(|(id, file_id)| FoundFile {
+                        id,
+                        path: PathBuf::new(),
+                        modified: None,
+                        attributes: 0,
+                        links: 1,
+                        other_paths: 0,
+                        file_id,
+                        change_time: 0,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let summary = DupSummary {
+            dup_id: 7,
+            scan_id: self.scan_id,
+            min_size: 0,
+            group_count: groups.len() as u64,
+            file_count: groups.iter().map(|g| g.files.len() as u64).sum(),
+            wasted: groups.iter().map(FoundGroup::wasted).sum(),
+            candidate_files: 99,
+            bytes_read: 1234,
+            skipped: SkipCounts::default(),
+            protected_groups: 0,
+            special_files: 0,
+            partial: false,
+            finished_at: 0,
+        };
+        let mut inner = self.service.lock();
+        inner.next_dup_id = 7;
+        inner.dup_last = Some(super::super::DupDone {
+            dup_id: 7,
+            scan_id: self.scan_id,
+            groups,
+            summary,
+        });
+    }
+
+    fn dup_status(&self) -> DupStatus {
+        self.service.duplicate_status(self.scan_id)
+    }
+
+    /// 지금 중복 결과의 그룹별 노드 목록.
+    fn dup_nodes(&self) -> Vec<Vec<NodeId>> {
+        let inner = self.service.lock();
+        inner
+            .dup_last
+            .as_ref()
+            .unwrap()
+            .groups
+            .iter()
+            .map(|g| g.files.iter().map(|f| f.id).collect())
+            .collect()
+    }
+
+    /// 준비하고 실행해 가짜 결과를 반영한다.
+    fn run(&self, targets: &[Target], items: Vec<(u32, Status)>, log_failed: bool) {
+        let view = self.prepare(targets).unwrap();
+        let mut ticket =
+            begin_delete(&self.service, self.scan_id, self.generation(), view.plan_id).unwrap();
+        let mut result = batch(items);
+        for item in &mut result.items {
+            item.log_failed = log_failed;
+        }
+        ticket.finish(&result);
+    }
+}
+
+/// 다른 노드를 흉내 내는 가짜 파일 ID.
+fn fake_id(n: u8) -> FileId {
+    FileId {
+        volume: 1,
+        id: [n; 16],
+    }
+}
+
+fn recycled(name: &str) -> Status {
+    Status::Recycled {
+        bin_path: PathBuf::from(format!(r"C:\$Recycle.Bin\S-1\$R{name}")),
+    }
+}
+
+fn in_use() -> Status {
+    Status::Failed {
+        reason: FailReason::InUse,
     }
 }
 
@@ -256,11 +360,6 @@ fn recycled_files_leave_the_tree_and_bump_the_generation() {
     assert_eq!(view.ready_count, 2);
     let before = f.generation();
     assert_eq!(f.root_size(), 320);
-    f.service.lock().dup_last = Some(super::super::DupDone {
-        dup_id: 1,
-        scan_id: f.scan_id,
-        groups: Vec::new(),
-    });
     let mut ticket = begin_delete(&f.service, f.scan_id, before, view.plan_id).unwrap();
     // 첫째는 옮겨졌고, 둘째는 사용 중이라 실패(원본 그대로).
     let result = batch(vec![
@@ -288,7 +387,6 @@ fn recycled_files_leave_the_tree_and_bump_the_generation() {
     let inner = f.service.lock();
     let tree = &inner.last.as_ref().unwrap().tree;
     assert!(!tree.is_live(big) && tree.is_live(small));
-    assert!(inner.dup_last.is_none(), "중복 찾기 결과는 무효");
     drop(inner);
     // 뺀 파일은 다시 고를 수 없다.
     assert_eq!(f.prepare(&[node(big)]), Err(DeleteError::InvalidTarget));
@@ -590,4 +688,173 @@ fn closing_the_window_is_held_only_while_moving() {
     let view = f.prepare(&[node(big)]).unwrap();
     let _ticket = begin_delete(&f.service, f.scan_id, f.generation(), view.plan_id).unwrap();
     assert!(f.service.hold_close());
+}
+
+// --- v0.6 설계 4장: 삭제 뒤 중복 결과 ---
+
+#[test]
+fn recycled_files_leave_the_duplicate_groups_with_a_new_id() {
+    let f = Fixture::new();
+    let (big, small) = (f.node("big.bin"), f.node("small.bin"));
+    let (big_id, small_id) = (f.file_id("big.bin"), f.file_id(r"sub\small.bin"));
+    // 300바이트 그룹 둘(하나는 big + 가짜 둘, 하나는 big + 가짜 하나)과 small 그룹.
+    // 실제로는 한 파일이 두 그룹에 있을 수 없지만, 빼는 규칙만 본다.
+    f.set_duplicates(vec![
+        (
+            300,
+            vec![(big, big_id), (900, fake_id(1)), (901, fake_id(2))],
+        ),
+        (20, vec![(small, small_id), (902, fake_id(3))]),
+        (10, vec![(big, big_id), (903, fake_id(4))]),
+    ]);
+    f.run(
+        &[node(big), node(small)],
+        vec![(0, recycled("1")), (1, in_use())],
+        false,
+    );
+    // big만 옮겨졌다: 첫 그룹은 둘이 남고, 마지막 그룹은 하나가 남아 사라진다. 낭비 용량 순서.
+    assert_eq!(f.dup_nodes(), vec![vec![900, 901], vec![small, 902]]);
+    let DupStatus::Done { summary } = f.dup_status() else {
+        panic!("결과가 남아야 한다");
+    };
+    assert_eq!(summary.dup_id, 8, "새 번호");
+    assert_eq!(
+        (summary.group_count, summary.file_count, summary.wasted),
+        (2, 4, 320)
+    );
+    assert_eq!(
+        (summary.candidate_files, summary.bytes_read),
+        (99, 1234),
+        "탐색 범위는 그대로"
+    );
+    // 예전 번호로는 조회할 수 없다.
+    assert_eq!(
+        f.service.duplicate_groups(7, 0, 10).err(),
+        Some(DupError::StaleScan)
+    );
+    assert!(f.service.duplicate_groups(8, 0, 10).is_ok());
+}
+
+#[test]
+fn nothing_moved_keeps_the_duplicate_result_and_its_id() {
+    let f = Fixture::new();
+    let big = f.node("big.bin");
+    f.set_duplicates(vec![(
+        300,
+        vec![(big, f.file_id("big.bin")), (900, fake_id(1))],
+    )]);
+    f.run(&[node(big)], vec![(0, in_use())], false);
+    let DupStatus::Done { summary } = f.dup_status() else {
+        panic!("그대로여야 한다");
+    };
+    assert_eq!(summary.dup_id, 7);
+    assert_eq!(f.dup_nodes(), vec![vec![big, 900]]);
+}
+
+#[test]
+fn moving_a_file_outside_the_groups_keeps_the_id() {
+    let f = Fixture::new();
+    let (big, small) = (f.node("big.bin"), f.node("small.bin"));
+    f.set_duplicates(vec![(
+        300,
+        vec![(big, f.file_id("big.bin")), (900, fake_id(1))],
+    )]);
+    f.run(&[node(small)], vec![(0, recycled("2"))], false);
+    let DupStatus::Done { summary } = f.dup_status() else {
+        panic!("그대로여야 한다");
+    };
+    assert_eq!(summary.dup_id, 7, "그룹이 바뀌지 않았으면 번호도 그대로");
+}
+
+#[test]
+fn a_file_id_that_differs_from_the_hash_time_clears_the_result() {
+    let f = Fixture::new();
+    let big = f.node("big.bin");
+    // 해시 때 이 노드는 다른 파일이었다(그 뒤 바뀜).
+    f.set_duplicates(vec![(300, vec![(big, fake_id(9)), (900, fake_id(1))])]);
+    f.run(&[node(big)], vec![(0, recycled("3"))], false);
+    assert_eq!(f.dup_status(), DupStatus::Cleared);
+}
+
+#[test]
+fn needs_check_clears_the_result_even_when_nothing_moved() {
+    let f = Fixture::new();
+    let big = f.node("big.bin");
+    f.set_duplicates(vec![(
+        300,
+        vec![(big, f.file_id("big.bin")), (900, fake_id(1))],
+    )]);
+    f.run(
+        &[node(big)],
+        vec![(
+            0,
+            Status::NeedsCheck {
+                reason: CheckReason::ResultUnknown,
+                bin_path: None,
+            },
+        )],
+        false,
+    );
+    assert_eq!(f.dup_status(), DupStatus::Cleared);
+}
+
+#[test]
+fn a_log_failure_clears_the_result_even_when_nothing_moved() {
+    let f = Fixture::new();
+    let big = f.node("big.bin");
+    f.set_duplicates(vec![(
+        300,
+        vec![(big, f.file_id("big.bin")), (900, fake_id(1))],
+    )]);
+    f.run(&[node(big)], vec![(0, in_use())], true);
+    assert_eq!(f.dup_status(), DupStatus::Cleared);
+}
+
+#[test]
+fn a_moved_temp_folder_file_clears_the_result_but_an_unmoved_one_does_not() {
+    let f = Fixture::new();
+    let big = f.node("big.bin");
+    let modified = fs::metadata(f.root.join("big.bin"))
+        .unwrap()
+        .modified()
+        .ok();
+    let temp = |f: &Fixture| {
+        f.service.lock().temp_entries = Some((
+            3,
+            vec![TempEntry {
+                path: f.root.join("big.bin"),
+                size: 300,
+                modified,
+            }],
+        ));
+    };
+    let target = Target::TempFile {
+        measure_id: 3,
+        index: 0,
+    };
+    f.set_duplicates(vec![(
+        300,
+        vec![(big, f.file_id("big.bin")), (900, fake_id(1))],
+    )]);
+    temp(&f);
+    f.run(&[target], vec![(0, in_use())], false);
+    assert!(matches!(f.dup_status(), DupStatus::Done { .. }));
+    temp(&f);
+    f.run(&[target], vec![(0, recycled("4"))], false);
+    assert_eq!(f.dup_status(), DupStatus::Cleared);
+}
+
+#[test]
+fn a_new_search_or_scan_lowers_the_cleared_notice() {
+    let f = Fixture::new();
+    let big = f.node("big.bin");
+    f.set_duplicates(vec![(300, vec![(big, fake_id(9)), (900, fake_id(1))])]);
+    f.run(&[node(big)], vec![(0, recycled("5"))], false);
+    assert_eq!(f.dup_status(), DupStatus::Cleared);
+    let reservation = f
+        .service
+        .reserve_duplicates(f.scan_id, crate::scan::duplicates::MinSize::Kb100)
+        .unwrap();
+    assert_eq!(f.dup_status(), DupStatus::None);
+    drop(reservation);
 }
