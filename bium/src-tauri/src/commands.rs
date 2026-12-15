@@ -9,8 +9,9 @@ use crate::scan::locations::{self, ChainError, Environment, LocationKind, Locati
 use crate::scan::recommend::{AgePeriod, RecList};
 use crate::scan::reveal::RevealError;
 use crate::scan::service::{
-    self, DeleteError, DeleteEvent, DupError, DupEvent, DupStatus, ExecStarted, LogStatus,
-    MeasureError, PlanView, ScanEvent, ScanId, ScanService, ScanStatus, StartError, Target,
+    self, DeleteError, DeleteEvent, DupError, DupEvent, DupRequest, DupStatus, ExecStarted,
+    LogStatus, MeasureError, PlanView, ScanEvent, ScanId, ScanService, ScanStatus, StartError,
+    Target,
 };
 use crate::scan::system_paths;
 use crate::scan::treemap::Treemap;
@@ -310,6 +311,25 @@ pub async fn delete_prepare(
     let service = Arc::clone(service.inner());
     tauri::async_runtime::spawn_blocking(move || {
         service.prepare_delete(&dir, scan_id, generation, &targets)
+    })
+    .await
+    .map_err(|_| DeleteError::CannotStart)?
+}
+
+/// 중복 그룹 하나의 정리 준비(v0.6 설계 2장). 화면은 중복 결과 번호와 남길 파일·지울 파일의 노드 ID만 보낸다.
+/// 남길 파일을 쓸 수 없으면 계획을 저장하지 않는다(확인 창은 이유를 보인다). 파일은 바꾸지 않는다.
+#[tauri::command]
+pub async fn delete_prepare_duplicates(
+    scan_id: ScanId,
+    generation: u64,
+    request: DupRequest,
+    app: AppHandle,
+    service: State<'_, Arc<ScanService>>,
+) -> Result<PlanView, DeleteError> {
+    let dir = app_dir(&app).ok_or(DeleteError::CannotStart)?;
+    let service = Arc::clone(service.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        service.prepare_dup_delete(&dir, scan_id, generation, &request)
     })
     .await
     .map_err(|_| DeleteError::CannotStart)?

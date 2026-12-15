@@ -254,7 +254,6 @@ pub struct FoundFile {
     /// 해시할 때의 볼륨 일련번호 + 128비트 파일 ID. 지울 때 "그 파일"인지 대조한다(v0.6 설계 2장).
     pub file_id: FileId,
     /// 해시할 때의 변경 시각(FILETIME 원값). 내용을 쓰면 바뀐다.
-    #[cfg_attr(not(test), expect(dead_code, reason = "v0.6 ② 준비·③ 실행에서 읽는다"))]
     pub change_time: i64,
 }
 
@@ -264,7 +263,6 @@ pub struct FoundGroup {
     pub size: u64,
     pub files: Vec<FoundFile>,
     /// 전체 해시(blake3). 남길 파일을 실행 직전에 다시 해시해 비교한다(F-DUP-7).
-    #[cfg_attr(not(test), expect(dead_code, reason = "v0.6 ② 준비·③ 실행에서 읽는다"))]
     pub hash: [u8; 32],
 }
 

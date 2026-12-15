@@ -23,8 +23,8 @@ use std::time::SystemTime;
 
 mod delete_ops;
 pub use delete_ops::{
-    DeleteError, DeleteEvent, ExecStarted, LogStatus, PlanView, Target, begin_delete, log_file,
-    open_for_delete, run_delete_worker,
+    DeleteError, DeleteEvent, DupRequest, ExecStarted, LogStatus, PlanView, Target, begin_delete,
+    log_file, open_for_delete, run_delete_worker,
 };
 
 /// 스캔마다 새로 붙는 번호. 화면과 주고받는 모든 요청·이벤트에 붙여,

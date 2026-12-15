@@ -23,12 +23,18 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with(|_| {})
+    }
+
+    /// 기본 파일에 더해 `extra`로 파일을 더 만든 뒤 스캔한다.
+    fn with(extra: impl FnOnce(&Path)) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let base = real_path(temp.path()).unwrap();
         let root = base.join("scan");
         fs::create_dir_all(root.join("sub")).unwrap();
         fs::write(root.join("big.bin"), vec![1u8; 300]).unwrap();
         fs::write(root.join("sub").join("small.bin"), vec![2u8; 20]).unwrap();
+        extra(&root);
         let app_dir = base.join("app");
         let service = Arc::new(ScanService::default());
         let reservation = service.reserve().unwrap();
@@ -857,4 +863,278 @@ fn a_new_search_or_scan_lowers_the_cleared_notice() {
         .unwrap();
     assert_eq!(f.dup_status(), DupStatus::None);
     drop(reservation);
+}
+
+// --- v0.6 설계 2장: 중복 그룹 정리 준비 ---
+
+/// `dup\a.bin`, `b.bin`, `c.bin`: 내용이 같은 120 KiB 파일 셋. 실제로 중복을 찾아 둔다.
+fn dup_fixture() -> Fixture {
+    let f = Fixture::with(|root| {
+        fs::create_dir(root.join("dup")).unwrap();
+        for name in ["a.bin", "b.bin", "c.bin"] {
+            fs::write(root.join("dup").join(name), vec![7u8; 120 * 1024]).unwrap();
+        }
+    });
+    f.search();
+    f
+}
+
+impl Fixture {
+    /// 실제 중복 찾기(100 KB 이상). 끝난 번호를 돌려준다.
+    fn search(&self) -> u64 {
+        let reservation = self
+            .service
+            .reserve_duplicates(self.scan_id, crate::scan::duplicates::MinSize::Kb100)
+            .unwrap();
+        let dup_id = reservation.dup_id;
+        crate::scan::service::run_duplicates_worker(&self.service, reservation, |_| {});
+        assert!(matches!(self.dup_status(), DupStatus::Done { .. }));
+        dup_id
+    }
+
+    fn dup_id(&self) -> u64 {
+        match self.dup_status() {
+            DupStatus::Done { summary } => summary.dup_id,
+            other => panic!("중복 결과 없음: {other:?}"),
+        }
+    }
+
+    fn prepare_dup(&self, keep: &str, remove: &[&str]) -> Result<PlanView, DeleteError> {
+        let request = DupRequest {
+            dup_id: self.dup_id(),
+            keep: self.node(keep),
+            remove: remove.iter().map(|n| self.node(n)).collect(),
+        };
+        self.service
+            .prepare_dup_delete(&self.app_dir, self.scan_id, self.generation(), &request)
+    }
+
+    fn stored_keep_dup_id(&self) -> Option<u64> {
+        let inner = self.service.lock();
+        inner
+            .plan
+            .as_ref()
+            .and_then(|p| p.keep.as_ref())
+            .map(|k| k.dup_id)
+    }
+}
+
+#[test]
+fn dup_prepare_stores_a_plan_with_the_keeper() {
+    let f = dup_fixture();
+    let view = f.prepare_dup("a.bin", &["b.bin", "c.bin"]).unwrap();
+    assert_eq!(view.ready_count, 2);
+    assert_eq!(view.ready_size, 2 * 120 * 1024);
+    assert!(matches!(
+        verdicts(&view)[..],
+        [PlanVerdict::Ready { .. }, PlanVerdict::Ready { .. }]
+    ));
+    let keep = view.keep.unwrap();
+    assert_eq!(keep.verdict, KeepVerdict::Ready);
+    assert!(keep.path.ends_with(r"dup\a.bin"), "{}", keep.path);
+    let inner = f.service.lock();
+    let plan = inner.plan.as_ref().unwrap();
+    let kept = plan.keep.as_ref().unwrap();
+    assert_eq!(kept.path, f.root.join(r"dup\a.bin"));
+    assert_eq!(kept.snapshot.facts.id, f.file_id(r"dup\a.bin"));
+    assert_eq!(kept.hash, *blake3::hash(&vec![7u8; 120 * 1024]).as_bytes());
+    assert_eq!(plan.entries.len(), 2);
+    drop(inner);
+    // 다른 탭의 준비는 남길 파일이 없다.
+    let other = f.prepare(&[node(f.node("big.bin"))]).unwrap();
+    assert!(other.keep.is_none());
+    assert_eq!(f.stored_keep_dup_id(), None);
+}
+
+#[test]
+fn dup_prepare_rejects_requests_outside_one_group() {
+    let f = dup_fixture();
+    let dup_id = f.dup_id();
+    let (a, b, c) = (f.node("a.bin"), f.node("b.bin"), f.node("c.bin"));
+    let ask = |keep, remove: Vec<NodeId>, dup_id| {
+        f.service.prepare_dup_delete(
+            &f.app_dir,
+            f.scan_id,
+            f.generation(),
+            &DupRequest {
+                dup_id,
+                keep,
+                remove,
+            },
+        )
+    };
+    assert_eq!(ask(a, vec![], dup_id), Err(DeleteError::NoTargets));
+    assert_eq!(
+        ask(a, vec![a, b], dup_id),
+        Err(DeleteError::InvalidTarget),
+        "남길 파일을 지움"
+    );
+    assert_eq!(
+        ask(a, vec![b, b], dup_id),
+        Err(DeleteError::InvalidTarget),
+        "같은 파일 두 번"
+    );
+    let big = f.node("big.bin");
+    assert_eq!(
+        ask(a, vec![big], dup_id),
+        Err(DeleteError::InvalidTarget),
+        "그룹 밖 파일"
+    );
+    assert_eq!(
+        ask(big, vec![b], dup_id),
+        Err(DeleteError::InvalidTarget),
+        "그룹 밖 남길 파일"
+    );
+    assert_eq!(ask(a, vec![9999], dup_id), Err(DeleteError::InvalidTarget));
+    assert_eq!(
+        ask(a, vec![b, c], dup_id + 1),
+        Err(DeleteError::StaleScan),
+        "다른 번호"
+    );
+    assert!(f.service.lock().plan.is_none());
+    assert!(ask(a, vec![b, c], dup_id).is_ok());
+}
+
+#[test]
+fn a_new_search_makes_the_old_dup_id_stale_for_prepare_and_execute() {
+    let f = dup_fixture();
+    let old = f.dup_id();
+    let view = f.prepare_dup("a.bin", &["b.bin"]).unwrap();
+    assert_eq!(f.stored_keep_dup_id(), Some(old));
+    // 같은 트리에서 새로 찾기 시작(결과 지워짐): 실행 거절.
+    let reservation = f
+        .service
+        .reserve_duplicates(f.scan_id, crate::scan::duplicates::MinSize::Kb100)
+        .unwrap();
+    assert_eq!(
+        begin_delete(&f.service, f.scan_id, f.generation(), view.plan_id).err(),
+        Some(DeleteError::Busy),
+        "찾는 동안은 디스크 작업 중"
+    );
+    crate::scan::service::run_duplicates_worker(&f.service, reservation, |_| {});
+    assert_ne!(f.dup_id(), old);
+    // 새로 찾기를 끝내 번호가 바뀜: 예전 계획은 실행할 수 없다.
+    assert_eq!(
+        begin_delete(&f.service, f.scan_id, f.generation(), view.plan_id).err(),
+        Some(DeleteError::StalePlan)
+    );
+    // 새 번호로 다시 준비하면 된다.
+    let again = f.prepare_dup("a.bin", &["b.bin"]).unwrap();
+    assert!(begin_delete(&f.service, f.scan_id, f.generation(), again.plan_id).is_ok());
+}
+
+#[test]
+fn a_new_search_started_after_prepare_blocks_execute() {
+    let f = dup_fixture();
+    let view = f.prepare_dup("a.bin", &["b.bin"]).unwrap();
+    let reservation = f
+        .service
+        .reserve_duplicates(f.scan_id, crate::scan::duplicates::MinSize::Kb100)
+        .unwrap();
+    // 취소해 결과 없이 끝남: 지금 중복 결과가 없다.
+    reservation
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::scan::service::run_duplicates_worker(&f.service, reservation, |_| {});
+    assert_eq!(f.dup_status(), DupStatus::None);
+    assert_eq!(
+        begin_delete(&f.service, f.scan_id, f.generation(), view.plan_id).err(),
+        Some(DeleteError::StalePlan)
+    );
+}
+
+#[test]
+fn a_keeper_that_cannot_be_kept_blocks_the_whole_group() {
+    let f = dup_fixture();
+    // 해시 뒤 남길 파일에 하드 링크가 생겼다(D6: 하드 링크는 남길 파일이 될 수 없다).
+    fs::hard_link(f.root.join(r"dup\a.bin"), f.root.join("a-link.bin")).unwrap();
+    let view = f.prepare_dup("a.bin", &["b.bin", "c.bin"]).unwrap();
+    assert_eq!(
+        view.keep.clone().unwrap().verdict,
+        KeepVerdict::Blocked {
+            reason: BlockReason::HardLinked
+        }
+    );
+    assert_eq!(
+        verdicts(&view),
+        vec![PlanVerdict::KeepBlocked, PlanVerdict::KeepBlocked]
+    );
+    assert_eq!((view.ready_count, view.ready_size), (0, 0));
+    assert!(f.service.lock().plan.is_none(), "계획을 저장하지 않는다");
+}
+
+#[test]
+fn a_pending_keeper_blocks_the_group() {
+    let f = dup_fixture();
+    f.service.lock().pending.push(Pending {
+        id: f.file_id(r"dup\a.bin"),
+        path: PathBuf::from(r"C:\elsewhere\a.bin"),
+    });
+    let view = f.prepare_dup("a.bin", &["b.bin"]).unwrap();
+    assert_eq!(
+        view.keep.clone().unwrap().verdict,
+        KeepVerdict::Blocked {
+            reason: BlockReason::PendingCheck
+        }
+    );
+    assert_eq!(verdicts(&view), vec![PlanVerdict::KeepBlocked]);
+}
+
+/// 같은 내용·같은 수정 시각으로 다시 쓴다: 스캔 값(크기·수정 시각)은 그대로지만 변경 시각이 바뀐다.
+fn rewrite_keeping_mtime(path: &Path) {
+    let modified = fs::metadata(path).unwrap().modified().unwrap();
+    fs::write(path, vec![7u8; 120 * 1024]).unwrap();
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
+#[test]
+fn a_file_rewritten_after_hashing_is_caught_by_the_change_time() {
+    let f = dup_fixture();
+    let before = fileinfo::inspect(&f.root.join(r"dup\b.bin")).unwrap().0;
+    rewrite_keeping_mtime(&f.root.join(r"dup\b.bin"));
+    let after = fileinfo::inspect(&f.root.join(r"dup\b.bin")).unwrap().0;
+    assert_eq!(
+        (after.size, after.last_write),
+        (before.size, before.last_write)
+    );
+    assert_ne!(after.change_time, before.change_time);
+    // 지울 파일: 그 항목만 바뀜.
+    let view = f.prepare_dup("a.bin", &["b.bin", "c.bin"]).unwrap();
+    assert_eq!(
+        verdicts(&view)[0],
+        PlanVerdict::Changed {
+            reason: ChangeReason::ChangeTime
+        }
+    );
+    assert!(matches!(verdicts(&view)[1], PlanVerdict::Ready { .. }));
+    assert_eq!(view.ready_count, 1);
+    // 남길 파일: 그룹 전체를 막는다.
+    let view = f.prepare_dup("b.bin", &["c.bin"]).unwrap();
+    assert_eq!(
+        view.keep.clone().unwrap().verdict,
+        KeepVerdict::Changed {
+            reason: ChangeReason::ChangeTime
+        }
+    );
+    assert_eq!(verdicts(&view), vec![PlanVerdict::KeepBlocked]);
+}
+
+#[test]
+fn dup_plans_do_not_run_before_the_keep_guard_exists() {
+    let f = dup_fixture();
+    let view = f.prepare_dup("a.bin", &["b.bin"]).unwrap();
+    let ticket = begin_delete(&f.service, f.scan_id, f.generation(), view.plan_id).unwrap();
+    let (journal, ctx, _) = open_for_delete(&f.app_dir, &ticket).unwrap();
+    let events = std::sync::Mutex::new(Vec::new());
+    run_delete_worker(ticket, ctx, journal, |e| events.lock().unwrap().push(e));
+    let events = events.into_inner().unwrap();
+    assert!(matches!(
+        events[..],
+        [DeleteEvent::Failed {
+            error: DeleteError::CannotStart
+        }]
+    ));
+    assert!(f.root.join(r"dup\b.bin").exists());
+    assert!(!f.service.status().deleting, "슬롯이 풀렸다");
 }

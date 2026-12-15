@@ -41,6 +41,16 @@ pub enum Target {
     TempFile { measure_id: u64, index: u32 },
 }
 
+/// 중복 그룹 하나의 정리 요청(v0.6 설계 2장). 파일은 화면 순번이 아니라 노드 ID로 가리킨다.
+/// JSON 모양: `{ "dupId": 3, "keep": 10, "remove": [11, 12] }`
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupRequest {
+    pub dup_id: u64,
+    pub keep: NodeId,
+    pub remove: Vec<NodeId>,
+}
+
 /// 준비·실행을 시작하지 못한 이유. JSON 모양: `{ "kind": "busy" }`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "camelCase")]
@@ -102,6 +112,29 @@ pub enum PlanVerdict {
     Duplicate {
         seq: u32,
     },
+    /// 이 파일은 옮길 수 있지만 남길 파일을 쓸 수 없어 그룹 전체를 옮기지 않는다(v0.6 설계 2장).
+    KeepBlocked,
+}
+
+/// 확인 창의 남길 파일(중복 정리).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepView {
+    /// 표시용 경로.
+    pub path: String,
+    pub size: u64,
+    pub modified: Option<i64>,
+    #[serde(flatten)]
+    pub verdict: KeepVerdict,
+}
+
+/// 남길 파일 판정. `ready`가 아니면 그룹 전체를 옮기지 않는다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "verdict", rename_all = "camelCase")]
+pub enum KeepVerdict {
+    Ready,
+    Blocked { reason: BlockReason },
+    Changed { reason: ChangeReason },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -112,6 +145,8 @@ pub struct PlanView {
     pub ready_count: u32,
     /// 옮길 파일의 논리 크기 합계.
     pub ready_size: u64,
+    /// 중복 정리의 남길 파일. 다른 탭의 삭제는 `None`.
+    pub keep: Option<KeepView>,
 }
 
 /// 실행을 시작했을 때 돌려준다. 진행·끝은 채널로 온다.
@@ -162,6 +197,21 @@ pub(in crate::scan) struct StoredPlan {
     scan_id: ScanId,
     generation: u64,
     entries: Vec<PlanEntry>,
+    /// 중복 정리면 남길 파일. 실행은 이 조건을 지키며 옮긴다(v0.6 설계 3장).
+    keep: Option<KeepPlan>,
+}
+
+/// 남길 파일 조건. 실행 시작 때 `dup_id`가 지금 중복 결과의 번호인지 다시 본다.
+pub(in crate::scan) struct KeepPlan {
+    dup_id: u64,
+    #[cfg_attr(not(test), expect(dead_code, reason = "v0.6 ③ 실행에서 읽는다"))]
+    path: PathBuf,
+    /// 확인 창 시점의 스냅샷.
+    #[cfg_attr(not(test), expect(dead_code, reason = "v0.6 ③ 실행에서 읽는다"))]
+    snapshot: Snapshot,
+    /// 그룹의 전체 해시.
+    #[cfg_attr(not(test), expect(dead_code, reason = "v0.6 ③ 실행에서 읽는다"))]
+    hash: [u8; 32],
 }
 
 struct PlanEntry {
@@ -288,6 +338,34 @@ struct Resolved {
     scan: ScanValues,
     /// 열어 보기 전에 정해진 판정(폴더·링크 행).
     early: Option<BlockReason>,
+    /// 중복 찾기가 해시할 때의 파일 ID·변경 시각. 있으면 지금 파일이 그대로여야 한다(v0.6 설계 D3).
+    hashed: Option<Hashed>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Hashed {
+    file_id: FileId,
+    change_time: i64,
+}
+
+impl Hashed {
+    /// 지금 파일이 해시 때 그 파일 그대로인지.
+    fn check(&self, snapshot: &Snapshot) -> Result<(), ChangeReason> {
+        if snapshot.facts.id != self.file_id {
+            Err(ChangeReason::Identity)
+        } else if snapshot.facts.change_time != self.change_time {
+            Err(ChangeReason::ChangeTime)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// 중복 정리 준비에 더 넘기는 것.
+struct DupPrep {
+    dup_id: u64,
+    keep: Resolved,
+    hash: [u8; 32],
 }
 
 impl ScanService {
@@ -321,14 +399,101 @@ impl ScanService {
         };
         // 여기서부터 슬롯을 잡고 있다. 어떻게 끝나든(패닉 포함) 푼다.
         let _slot = ReleaseSlot(self);
+        self.judge(app_dir, scan_id, generation, &root, resolved, None)
+    }
 
+    /// 중복 그룹 하나의 정리를 준비한다(v0.6 설계 2장). 남길 파일 하나와 지울 파일들을 노드 ID로 받는다.
+    pub fn prepare_dup_delete(
+        &self,
+        app_dir: &Path,
+        scan_id: ScanId,
+        generation: u64,
+        request: &DupRequest,
+    ) -> Result<PlanView, DeleteError> {
+        if request.remove.is_empty() {
+            return Err(DeleteError::NoTargets);
+        }
+        let (dup, resolved, root) = {
+            let mut inner = self.lock();
+            if inner.disk_busy() {
+                return Err(DeleteError::Busy);
+            }
+            let tree = current_tree(&inner, scan_id, generation)?;
+            let root = tree.root_path.clone();
+            // 같은 트리에서 새로 찾았으면 예전 번호는 무효다.
+            let done = inner
+                .dup_last
+                .as_ref()
+                .filter(|d| d.dup_id == request.dup_id && d.scan_id == scan_id)
+                .ok_or(DeleteError::StaleScan)?;
+            let group = done
+                .groups
+                .iter()
+                .find(|g| g.files.iter().any(|f| f.id == request.keep))
+                .ok_or(DeleteError::InvalidTarget)?;
+            let mut ids = request.remove.clone();
+            ids.sort_unstable();
+            ids.dedup();
+            // 중복 없이, 남길 파일 없이, 그룹 안에서만. 그러면 지울 파일은 그룹 크기보다 적다.
+            if ids.len() != request.remove.len() || ids.contains(&request.keep) {
+                return Err(DeleteError::InvalidTarget);
+            }
+            let resolve_file = |node_id: NodeId| -> Result<Resolved, DeleteError> {
+                let found = group
+                    .files
+                    .iter()
+                    .find(|f| f.id == node_id)
+                    .ok_or(DeleteError::InvalidTarget)?;
+                let mut r = resolve(&inner, tree, Target::Node { node_id })?;
+                r.hashed = Some(Hashed {
+                    file_id: found.file_id,
+                    change_time: found.change_time,
+                });
+                Ok(r)
+            };
+            let keep = resolve_file(request.keep)?;
+            let resolved = request
+                .remove
+                .iter()
+                .map(|&id| resolve_file(id))
+                .collect::<Result<Vec<_>, _>>()?;
+            let dup = DupPrep {
+                dup_id: request.dup_id,
+                keep,
+                hash: group.hash,
+            };
+            inner.delete = Some(Slot::Preparing);
+            (dup, resolved, root)
+        };
+        let _slot = ReleaseSlot(self);
+        self.judge(app_dir, scan_id, generation, &root, resolved, Some(dup))
+    }
+
+    /// 잠금 밖에서 파일을 열어 판정하고 계획을 저장한다(준비 슬롯을 잡은 채로 부른다).
+    fn judge(
+        &self,
+        app_dir: &Path,
+        scan_id: ScanId,
+        generation: u64,
+        root: &Path,
+        resolved: Vec<Resolved>,
+        dup: Option<DupPrep>,
+    ) -> Result<PlanView, DeleteError> {
         let pending: Vec<(FileId, PathBuf)> = self
             .lock()
             .pending
             .iter()
             .map(|p| (p.id, p.path.clone()))
             .collect();
-        let ctx = Context::load(app_dir, Some(&root));
+        let ctx = Context::load(app_dir, Some(root));
+        // 남길 파일을 먼저 판정한다(D6). 쓸 수 없으면 그룹 전체를 옮기지 않는다.
+        let keep = dup.map(|d| {
+            let (view, snapshot) = judge_keep(&ctx, &pending, &d.keep);
+            (d.dup_id, d.keep.path, d.hash, view, snapshot)
+        });
+        let keep_id = keep
+            .as_ref()
+            .and_then(|(_, _, _, _, snapshot)| snapshot.as_ref().map(|s| s.facts.id));
         let mut items = Vec::with_capacity(resolved.len());
         let mut entries: Vec<PlanEntry> = Vec::new();
         for (index, r) in resolved.into_iter().enumerate() {
@@ -379,7 +544,14 @@ impl ScanService {
                     view.size = snapshot.facts.size;
                     view.modified = filetime_ms(snapshot.facts.last_write);
                     let id = snapshot.facts.id;
-                    if pending.iter().any(|(p, _)| *p == id) {
+                    if let Some(Err(reason)) = r.hashed.map(|h| h.check(&snapshot)) {
+                        view.verdict = PlanVerdict::Changed { reason };
+                    } else if keep_id == Some(id) {
+                        // 남길 파일과 같은 파일(해시 때 값이 맞으면 생길 수 없지만 한 번 더 막는다).
+                        view.verdict = PlanVerdict::Changed {
+                            reason: ChangeReason::Identity,
+                        };
+                    } else if pending.iter().any(|(p, _)| *p == id) {
                         view.verdict = PlanVerdict::Blocked {
                             reason: BlockReason::PendingCheck,
                         };
@@ -404,9 +576,43 @@ impl ScanService {
             items.push(view);
         }
 
+        // 남길 파일을 쓸 수 없으면 옮길 수 있던 파일도 옮기지 않는다.
+        let (keep_view, keep_plan) = match keep {
+            None => (None, None),
+            Some((dup_id, path, hash, view, Some(snapshot))) => (
+                Some(view),
+                Some(KeepPlan {
+                    dup_id,
+                    path,
+                    snapshot,
+                    hash,
+                }),
+            ),
+            Some((_, _, _, view, None)) => {
+                for item in &mut items {
+                    if matches!(
+                        item.verdict,
+                        PlanVerdict::Ready { .. } | PlanVerdict::Duplicate { .. }
+                    ) {
+                        item.verdict = PlanVerdict::KeepBlocked;
+                    }
+                }
+                entries.clear();
+                (Some(view), None)
+            }
+        };
+
         let mut inner = self.lock();
         // 판정하는 동안 결과가 바뀌었으면 이 계획은 쓸 수 없다.
         current_tree(&inner, scan_id, generation)?;
+        if let Some(k) = &keep_plan
+            && !inner
+                .dup_last
+                .as_ref()
+                .is_some_and(|d| d.dup_id == k.dup_id && d.scan_id == scan_id)
+        {
+            return Err(DeleteError::StaleScan);
+        }
         inner.next_plan_id += 1;
         let plan_id = inner.next_plan_id;
         let ready_count = entries.len() as u32;
@@ -417,12 +623,14 @@ impl ScanService {
             scan_id,
             generation,
             entries,
+            keep: keep_plan,
         });
         Ok(PlanView {
             plan_id,
             items,
             ready_count,
             ready_size,
+            keep: keep_view,
         })
     }
 
@@ -462,7 +670,16 @@ pub fn begin_delete(
     }
     let root = current_tree(&inner, scan_id, generation)?.root_path.clone();
     let fits = inner.plan.as_ref().is_some_and(|p| {
-        p.plan_id == plan_id && p.scan_id == scan_id && p.generation == generation
+        p.plan_id == plan_id
+            && p.scan_id == scan_id
+            && p.generation == generation
+            // 중복 정리면 준비 뒤 같은 트리에서 새로 찾지 않았어야 한다(v0.6 설계 2장).
+            && p.keep.as_ref().is_none_or(|k| {
+                inner
+                    .dup_last
+                    .as_ref()
+                    .is_some_and(|d| d.dup_id == k.dup_id && d.scan_id == scan_id)
+            })
     });
     if !fits {
         return Err(DeleteError::StalePlan);
@@ -490,6 +707,16 @@ pub fn run_delete_worker(
     mut journal: Journal,
     send: impl Fn(DeleteEvent),
 ) {
+    if ticket.plan.keep.is_some() {
+        // 남길 파일 조건(v0.6 설계 3장)을 지키는 실행은 ③에서 붙는다. 그 전에는 남길 파일을 확인하지 않고
+        // 옮기는 일이 없게 시작하지 않는다(어떤 항목도 시도하지 않음).
+        drop(journal);
+        drop(ticket);
+        send(DeleteEvent::Failed {
+            error: DeleteError::CannotStart,
+        });
+        return;
+    }
     ticket.started = true;
     let items: Vec<Approved> = ticket
         .plan
@@ -603,6 +830,58 @@ impl Drop for ReleaseSlot<'_> {
     }
 }
 
+/// 남길 파일을 판정한다(v0.6 설계 D6): 지울 수 있는 파일과 같은 조건(휴지통 설정 제외), 확인 필요
+/// 목록에 없음, 해시 때 그 파일 그대로. 통과하면 확인 창 시점 스냅샷을 함께 돌려준다.
+fn judge_keep(
+    ctx: &Result<Context, BlockReason>,
+    pending: &[(FileId, PathBuf)],
+    r: &Resolved,
+) -> (KeepView, Option<Snapshot>) {
+    let mut view = KeepView {
+        path: r.path.to_string_lossy().into_owned(),
+        size: r.scan.size,
+        modified: r.scan.modified.and_then(unix_ms),
+        verdict: KeepVerdict::Ready,
+    };
+    let blocked = |reason| KeepVerdict::Blocked { reason };
+    let ctx = match ctx {
+        Ok(ctx) => ctx,
+        Err(reason) => {
+            view.verdict = blocked(*reason);
+            return (view, None);
+        }
+    };
+    if let Some(reason) = r.early {
+        view.verdict = blocked(reason);
+        return (view, None);
+    }
+    if pending
+        .iter()
+        .any(|(_, p)| path::same_path(p, &r.path) != Some(false))
+    {
+        view.verdict = blocked(BlockReason::PendingCheck);
+        return (view, None);
+    }
+    match check::assess_keep(ctx, &r.path, Expect::Scan(r.scan)) {
+        Err(Verdict::Blocked(reason)) => view.verdict = blocked(reason),
+        Err(Verdict::Changed(reason)) => view.verdict = KeepVerdict::Changed { reason },
+        Err(Verdict::Unreadable(_)) => view.verdict = blocked(BlockReason::CannotOpen),
+        Ok(kept) => {
+            let snapshot = kept.snapshot;
+            view.size = snapshot.facts.size;
+            view.modified = filetime_ms(snapshot.facts.last_write);
+            if let Some(Err(reason)) = r.hashed.map(|h| h.check(&snapshot)) {
+                view.verdict = KeepVerdict::Changed { reason };
+            } else if pending.iter().any(|(id, _)| *id == snapshot.facts.id) {
+                view.verdict = blocked(BlockReason::PendingCheck);
+            } else {
+                return (view, Some(snapshot));
+            }
+        }
+    }
+    (view, None)
+}
+
 /// 지금 결과가 화면이 본 그것(스캔 번호·세대)일 때만 트리를 준다.
 fn current_tree(inner: &Inner, scan_id: ScanId, generation: u64) -> Result<&ScanTree, DeleteError> {
     if inner.running.is_some() || inner.generation != generation {
@@ -635,6 +914,7 @@ fn resolve(inner: &Inner, tree: &ScanTree, target: Target) -> Result<Resolved, D
                     modified: node.modified,
                 },
                 early,
+                hashed: None,
             })
         }
         Target::TempFile { measure_id, index } => match &inner.temp_entries {
@@ -650,6 +930,7 @@ fn resolve(inner: &Inner, tree: &ScanTree, target: Target) -> Result<Resolved, D
                         modified: entry.modified,
                     },
                     early: None,
+                    hashed: None,
                 })
             }
             _ => Err(DeleteError::InvalidTarget),

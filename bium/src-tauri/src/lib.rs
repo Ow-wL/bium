@@ -93,6 +93,7 @@ pub fn run() {
             commands::get_duplicate_files,
             commands::get_duplicate_status,
             commands::delete_prepare,
+            commands::delete_prepare_duplicates,
             commands::delete_execute,
             commands::delete_cancel,
             commands::get_delete_log_status,

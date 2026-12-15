@@ -63,6 +63,39 @@ impl From<BlockReason> for Verdict {
 
 /// `recorded`(스캔이 기록한 경로)를 판정한다.
 pub fn assess(ctx: &Context, recorded: &Path, expect: Expect) -> Result<Cleared, Verdict> {
+    let (snapshot, volume) = inspect(ctx, recorded, expect)?;
+    let settings = bin_settings::judge(
+        &bin_settings::read(&volume.guid),
+        snapshot.facts.size,
+        volume.total_bytes,
+    )?;
+    let real = snapshot.real_path.as_path();
+    ctx.sync.check(real, sync::cf_state(real))?;
+    Ok(Cleared {
+        snapshot,
+        volume,
+        settings,
+    })
+}
+
+/// 중복 정리에서 남길 파일을 판정한다(v0.6 설계 D6). 그 자리에서 지울 수 있는 파일과 같은 조건을 보되,
+/// 휴지통 설정만 보지 않는다(남길 파일은 휴지통으로 가지 않는다).
+pub fn assess_keep(ctx: &Context, recorded: &Path, expect: Expect) -> Result<Kept, Verdict> {
+    let (snapshot, volume) = inspect(ctx, recorded, expect)?;
+    let real = snapshot.real_path.as_path();
+    ctx.sync.check(real, sync::cf_state(real))?;
+    Ok(Kept { snapshot, volume })
+}
+
+/// 남길 파일 판정을 통과한 결과.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub snapshot: Snapshot,
+    pub volume: Volume,
+}
+
+/// 휴지통 설정·동기화 폴더를 뺀 공통 검사: 보호 경로, 스냅샷, 파일 조건, 상위 폴더, 드라이브.
+fn inspect(ctx: &Context, recorded: &Path, expect: Expect) -> Result<(Snapshot, Volume), Verdict> {
     // 보호 경로는 열어 보지도 않는다.
     ctx.roots.check_one(recorded)?;
     let snapshot = snapshot::take(recorded).map_err(|err| match (err, expect) {
@@ -85,17 +118,7 @@ pub fn assess(ctx: &Context, recorded: &Path, expect: Expect) -> Result<Cleared,
     snapshot::check_ancestors(recorded)?;
     snapshot::check_ancestors(real)?;
     let volume = volume::check(real)?;
-    let settings = bin_settings::judge(
-        &bin_settings::read(&volume.guid),
-        snapshot.facts.size,
-        volume.total_bytes,
-    )?;
-    ctx.sync.check(real, sync::cf_state(real))?;
-    Ok(Cleared {
-        snapshot,
-        volume,
-        settings,
-    })
+    Ok((snapshot, volume))
 }
 
 /// 2층: 임시 폴더의 실제 파일로 전체 순서를 확인한다. 휴지통을 쓰지 않는다.
