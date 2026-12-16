@@ -1,5 +1,6 @@
 mod commands;
 mod delete;
+mod programs;
 mod scan;
 mod settings;
 
@@ -24,6 +25,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // 명령들이 함께 쓰는 스캔 관리자. 작업 스레드로 넘기기 위해 Arc로 감싼다.
         .manage(Arc::new(ScanService::default()))
+        // 설치된 프로그램 목록(v0.7). 마지막 목록을 세대 번호와 함께 들고 있다.
+        .manage(Arc::new(programs::ProgramService::default()))
         .setup(|app| {
             // 앱 안 자동 업데이트(v0.1.2). 확인·설치는 화면(features/update)이 플러그인 API로 한다.
             // 설치 파일의 서명은 tauri.conf.json의 공개 키로 검증한다.
@@ -100,6 +103,7 @@ pub fn run() {
             commands::open_delete_log,
             commands::get_settings,
             commands::set_settings,
+            commands::programs_list,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

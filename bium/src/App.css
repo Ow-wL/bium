@@ -1756,3 +1756,58 @@ progress::-webkit-progress-value {
 .close-warning p {
   margin: 0;
 }
+
+/* ---------- 머리글 화면 전환과 프로그램 화면(v0.7) ---------- */
+
+.app-nav {
+  margin-left: var(--space-4);
+}
+
+/* 감춘 화면. `.container`의 display보다 앞서야 한다. */
+.container[hidden] {
+  display: none;
+}
+
+.programs-title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+}
+
+.programs-count {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.search-input {
+  margin-left: auto;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--color-text);
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  height: 32px;
+  width: 220px;
+  padding: 0 var(--space-2);
+}
+
+.programs-notice {
+  flex: none;
+  margin: var(--space-2) var(--space-5) 0;
+}
+
+.programs-table .rec-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 200px) 110px 90px 150px;
+}
+
+.programs-cell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.programs-num {
+  font-variant-numeric: tabular-nums;
+}

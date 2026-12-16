@@ -128,6 +128,24 @@ mod tests {
         assert!(found.is_empty(), "영구 삭제 API: {found:?}");
     }
 
+    /// v0.7까지 앱은 레지스트리에 쓰지 않는다(읽기와 제거 프로그램 실행만). 레지스트리 삭제는 v0.9에서
+    /// 백업과 함께 설계한 뒤 넣는다(SPEC 5장 5). 테스트 전용 키를 만드는 코드는 `tests.rs`에만 있다.
+    #[test]
+    fn no_registry_write_api_in_product_code() {
+        const FORBIDDEN: [&str; 7] = [
+            "RegSetValue",
+            "RegSetKeyValue",
+            "RegCreateKey",
+            "RegDeleteKey",
+            "RegDeleteTree",
+            "RegDeleteValue",
+            "SHDeleteKey",
+        ];
+        let (found, files) = scan_product_code(&FORBIDDEN);
+        assert!(files >= 30, "검사한 파일 {files}개");
+        assert!(found.is_empty(), "레지스트리 쓰기 API: {found:?}");
+    }
+
     /// `src` 아래 모든 `.rs`의 제품 코드에서 `words`가 나오는 곳(파일, 단어)과 검사한 파일 수.
     fn scan_product_code(
         words: &[&'static str],

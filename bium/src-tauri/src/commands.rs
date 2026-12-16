@@ -3,6 +3,7 @@
 //! 이 명령들은 `async`가 아니어서 메인 스레드에서 실행된다. 그래서 오래 걸리는 일은 하지 않고,
 //! 스캔은 전용 스레드를 만들어 넘긴 뒤 바로 돌아온다.
 
+use crate::programs::{self, ProgramError, ProgramList, ProgramService};
 use crate::scan::NodeId;
 use crate::scan::duplicates::{DupFilePage, DupGroupPage, MinSize};
 use crate::scan::locations::{self, ChainError, Environment, LocationKind, LocationReport};
@@ -423,4 +424,21 @@ pub fn get_settings(store: State<'_, SettingsStore>) -> Settings {
 #[tauri::command]
 pub fn set_settings(settings: Settings, store: State<'_, SettingsStore>) -> Result<(), SaveError> {
     store.set(settings)
+}
+
+/// 설치된 프로그램 목록(v0.7 설계 2.1, F-UNI-1). 레지스트리 `Uninstall` 키 3곳을 읽기만 한다.
+/// 부를 때마다 세대 번호가 바뀌고, 화면은 이후 요청에 그 세대와 행 ID만 보낸다.
+#[tauri::command]
+pub async fn programs_list(
+    service: State<'_, Arc<ProgramService>>,
+) -> Result<ProgramList, ProgramError> {
+    let service = Arc::clone(service.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        service.list(
+            &programs::registry::production_sources(),
+            programs::self_dir().as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| ProgramError::Failed)
 }
