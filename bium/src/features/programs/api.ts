@@ -33,8 +33,65 @@ export interface ProgramList {
   skipped: number;
   /** 열지 못한 등록 위치. */
   unreadable: ProgramView[];
+  /** 비움이 관리자 권한으로 실행 중이다. 제거 실행을 모두 끈다. */
+  elevated: boolean;
 }
+
+/** 비움이 실행하지 않고 Windows 설정으로 넘기는 이유(Rust `command::Fallback`). */
+export type FallbackKind =
+  | "notText"
+  | "empty"
+  | "unclosedQuote"
+  | "noSpaceAfterQuote"
+  | "exeBoundary"
+  | "badPath"
+  | "notExe"
+  | "launcher"
+  | "fileMissing"
+  | "notPlainFile"
+  | "pathMismatch"
+  | "notLocalDrive"
+  | "fileCheckFailed"
+  | "msiKeyNotGuid"
+  | "msiCodeMismatch"
+  | "msiNotInstalled"
+  | "msiContextMismatch"
+  | "msiCheckFailed"
+  | "msiexecCheckFailed";
+
+/** 확인 창에 보일 실행 계획. 실행할 때는 `token`만 돌려보낸다. */
+export interface UninstallPlan {
+  kind: "plan";
+  token: string;
+  name: string;
+  publisher: string | null;
+  version: string | null;
+  view: ProgramView;
+  installLocation: string | null;
+  exe: string;
+  args: string;
+  productCode: string | null;
+  /** 관리자 권한 확인 창(UAC)이 뜰 수 있는지(시스템 전체 등록). */
+  mayElevate: boolean;
+}
+
+export type Prepared =
+  | UninstallPlan
+  | { kind: "fallback"; reason: { kind: FallbackKind } }
+  | { kind: "blocked"; block: ProgramBlock }
+  | { kind: "elevated" }
+  | { kind: "stale" };
 
 export function listPrograms(): Promise<ProgramList> {
   return invoke<ProgramList>("programs_list");
+}
+
+/** 제거 준비. 화면은 목록 세대와 행 ID만 보낸다. 아무것도 실행하지 않는다. */
+export function prepareUninstall(generation: number, id: number): Promise<Prepared> {
+  return invoke<Prepared>("programs_prepare", { generation, id });
+}
+
+/** Windows 설정의 "설치된 앱"을 연다. */
+export function openInstalledApps(): Promise<void> {
+  return invoke<void>("programs_open_settings");
 }

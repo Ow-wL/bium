@@ -436,17 +436,17 @@ fn reads_test_registry_keys() {
 
     // 서비스까지: 숨김·이름 없음은 빠지고, 세대가 바뀌며, 세대와 ID로 등록을 찾는다.
     let service = ProgramService::default();
-    let list = service.list(&[key.source(View::Hkcu, "Uninstall")], None);
+    let list = service.list(&[key.source(View::Hkcu, "Uninstall")], None, false);
     assert_eq!(list.generation, 1);
     let names: Vec<_> = list.items.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["Expanded", "Test App"]);
     assert_eq!(list.items[1].install_date.as_deref(), Some("2026-12-17"));
     assert_eq!(list.items[1].size, Some(300 * 1024));
     assert_eq!(
-        service.entry(1, 1).map(|e| e.key_name),
+        service.entry(1, 1).map(|(e, _)| e.key_name),
         Some(OsString::from("{11111111-2222-3333-4444-555555555555}"))
     );
-    let again = service.list(&[key.source(View::Hkcu, "Uninstall")], None);
+    let again = service.list(&[key.source(View::Hkcu, "Uninstall")], None, false);
     assert_eq!(again.generation, 2);
     assert_eq!(service.entry(1, 1), None, "지난 세대의 ID는 받지 않는다");
     assert!(service.entry(2, 1).is_some());
@@ -472,8 +472,563 @@ fn the_test_key_guard_refuses_other_paths() {
 #[cfg(windows)]
 #[test]
 fn this_pc_list_is_readable() {
-    let list =
-        ProgramService::default().list(&registry::production_sources(), self_dir().as_deref());
+    let list = ProgramService::default().list(
+        &registry::production_sources(),
+        self_dir().as_deref(),
+        false,
+    );
     assert!(list.unreadable.is_empty(), "{:?}", list.unreadable);
     assert!(list.items.iter().all(|r| !r.name.trim().is_empty()));
+}
+
+// ---------- ② 명령 해석·MSI 조건·실행 계획 ----------
+
+use super::command::{Fallback, check_exe_path, is_guid, msi_code, parse_exe};
+use super::plan::{ExeFacts, Launch, MsiContext, Plan, Probe};
+use crate::delete::fileinfo::FileId;
+use std::path::PathBuf;
+
+fn parsed(command: &str) -> Result<(String, String), Fallback> {
+    parse_exe(OsStr::new(command)).map(|c| (c.exe.to_string_lossy().into_owned(), c.args))
+}
+
+fn ok(exe: &str, args: &str) -> Result<(String, String), Fallback> {
+    Ok((exe.to_string(), args.to_string()))
+}
+
+#[test]
+fn quoted_commands_split_at_the_closing_quote() {
+    assert_eq!(
+        parsed(r#""C:\Program Files\App\unins000.exe" /SILENT"#),
+        ok(r"C:\Program Files\App\unins000.exe", "/SILENT")
+    );
+    assert_eq!(
+        parsed(r#"  "C:\Program Files\App\Uninstall.EXE"   "#),
+        ok(r"C:\Program Files\App\Uninstall.EXE", "")
+    );
+    // 인수는 다시 해석하지 않고 앞 공백만 벗겨 그대로 넘긴다.
+    assert_eq!(
+        parsed(r#""C:\A\u.exe"  /x "a b" %TEMP% & y"#),
+        ok(r"C:\A\u.exe", r#"/x "a b" %TEMP% & y"#)
+    );
+    assert_eq!(parsed(r#""C:\A\u.exe"#), Err(Fallback::UnclosedQuote));
+    assert_eq!(
+        parsed(r#""C:\A\u.exe"/S"#),
+        Err(Fallback::NoSpaceAfterQuote)
+    );
+    assert_eq!(parsed(r#""" /S"#), Err(Fallback::BadPath));
+}
+
+#[test]
+fn unquoted_commands_split_only_at_a_single_exe_boundary() {
+    // 공백이 있는 따옴표 없는 경로를 `C:\Program`에서 자르지 않는다.
+    assert_eq!(
+        parsed(r"C:\Program Files\App\uninstall.exe --remove now"),
+        ok(r"C:\Program Files\App\uninstall.exe", "--remove now")
+    );
+    assert_eq!(parsed(r"C:\A\UNINST.EXE"), ok(r"C:\A\UNINST.EXE", ""));
+    // `.exe` 뒤에 글자가 붙은 자리는 경계가 아니다.
+    assert_eq!(
+        parsed(r"C:\Tools.exed\u.exe /q"),
+        ok(r"C:\Tools.exed\u.exe", "/q")
+    );
+    // 경계가 0개·2개 이상이면 설정 화면.
+    assert_eq!(parsed(r"C:\A\uninstall.bat"), Err(Fallback::ExeBoundary));
+    assert_eq!(
+        parsed("winget uninstall --id X"),
+        Err(Fallback::ExeBoundary)
+    );
+    assert_eq!(parsed(r"C:\A\a.exe C:\B\b.exe"), Err(Fallback::ExeBoundary));
+    assert_eq!(
+        parsed(r"C:\Program.exe Files\u.exe"),
+        Err(Fallback::ExeBoundary)
+    );
+    assert_eq!(parsed(""), Err(Fallback::Empty));
+    assert_eq!(parsed("   "), Err(Fallback::Empty));
+}
+
+#[test]
+fn exe_paths_must_be_plain_drive_paths_to_exe_files() {
+    for bad in [
+        r#""\\server\share\u.exe""#,
+        r#""u.exe" /x"#,
+        r"C:u.exe",
+        r#""\\?\C:\A\u.exe""#,
+        r#""\\.\C:\A\u.exe""#,
+        r#""C:\A\x.txt:evil.exe""#,
+        r#""C:\A\..\u.exe""#,
+        r#""C:\A\.\u.exe""#,
+        r#""C:/A/u.exe""#,
+        r#""C:\A \u.exe""#,
+    ] {
+        assert_eq!(parsed(bad), Err(Fallback::BadPath), "{bad}");
+    }
+    assert_eq!(parsed(r#""C:\A\uninstall.cmd""#), Err(Fallback::NotExe));
+    assert_eq!(parsed(r#""C:\A\uninstall""#), Err(Fallback::NotExe));
+    assert_eq!(
+        check_exe_path(Path::new(r"C:\Windows\System32\msiexec.exe")),
+        Ok(())
+    );
+}
+
+#[test]
+fn proxy_launchers_go_to_settings() {
+    for launcher in [
+        r"C:\Windows\System32\rundll32.exe shell32.dll,Control_RunDLL x",
+        r#""C:\Windows\System32\CMD.EXE" /c del x"#,
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -File u.ps1",
+        r"C:\Program Files\PowerShell\7\pwsh.exe -c x",
+        r"C:\Windows\System32\msiexec.exe /x {11111111-2222-3333-4444-555555555555}",
+        r"C:\Windows\explorer.exe x",
+        r"C:\Windows\System32\mshta.exe x",
+    ] {
+        assert_eq!(parsed(launcher), Err(Fallback::Launcher), "{launcher}");
+    }
+    // 이름에 실행기 이름이 들어 있을 뿐인 것은 막지 않는다.
+    assert!(parsed(r"C:\A\cmdtool.exe").is_ok());
+}
+
+#[cfg(windows)]
+#[test]
+fn commands_that_are_not_unicode_go_to_settings() {
+    use std::os::windows::ffi::OsStringExt;
+    let mut units: Vec<u16> = r"C:\A\u".encode_utf16().collect();
+    units.push(0xD800);
+    units.extend(".exe".encode_utf16());
+    assert_eq!(
+        parse_exe(&OsString::from_wide(&units)),
+        Err(Fallback::NotText)
+    );
+}
+
+const CODE: &str = "{11111111-2222-3333-4444-555555555555}";
+const OTHER: &str = "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}";
+
+fn msi(key: &str, installer: Option<u32>, command: &str) -> Option<Result<String, Fallback>> {
+    msi_code(OsStr::new(key), installer, Some(OsStr::new(command)))
+}
+
+#[test]
+fn guids_are_exactly_braced_hex() {
+    assert!(is_guid(CODE));
+    assert!(is_guid("{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}"));
+    assert!(!is_guid("11111111-2222-3333-4444-555555555555"));
+    assert!(!is_guid("{11111111-2222-3333-4444-55555555555G}"));
+    assert!(!is_guid("{111111112-222-3333-4444-555555555555}"));
+    assert!(!is_guid("{11111111-2222-3333-4444-555555555555} "));
+}
+
+#[test]
+fn msi_entries_need_a_guid_key_and_a_matching_code() {
+    let code = Some(Ok(CODE.to_string()));
+    // 제거(/X), 수정 화면(/I), REMOVE=ALL 모두 앱이 만든 `/x`로 바꾸므로 코드만 맞으면 된다.
+    assert_eq!(msi(CODE, None, &format!("MsiExec.exe /X{CODE}")), code);
+    assert_eq!(msi(CODE, None, &format!("MsiExec.exe /I{CODE}")), code);
+    assert_eq!(
+        msi(CODE, Some(1), &format!("msiexec /i {CODE} REMOVE=ALL")),
+        code
+    );
+    assert_eq!(msi(CODE, None, &format!("MsiExec.exe/X{CODE}")), code);
+    assert_eq!(
+        msi(
+            CODE,
+            None,
+            &format!(r#""C:\Windows\System32\msiexec.exe" /x{CODE}"#)
+        ),
+        code
+    );
+    // `WindowsInstaller=1`이면 명령이 exe여도 MSI로 처리한다(키 이름의 코드를 쓴다).
+    assert_eq!(msi(CODE, Some(1), r#""C:\A\setup.exe" /uninstall"#), code);
+    // 코드는 대문자로 맞춘다.
+    assert_eq!(
+        msi(&CODE.to_lowercase(), Some(1), "x"),
+        Some(Ok(CODE.to_string()))
+    );
+    assert_eq!(
+        msi("App", Some(1), &format!("MsiExec.exe /X{CODE}")),
+        Some(Err(Fallback::MsiKeyNotGuid))
+    );
+    assert_eq!(
+        msi(CODE, None, &format!("MsiExec.exe /X{OTHER}")),
+        Some(Err(Fallback::MsiCodeMismatch))
+    );
+    assert_eq!(
+        msi(CODE, None, &format!("MsiExec.exe /X{CODE} /X{OTHER}")),
+        Some(Err(Fallback::MsiCodeMismatch))
+    );
+    // MSI가 아니면 일반 실행 파일로 해석한다.
+    assert_eq!(msi(CODE, None, r#""C:\A\unins000.exe""#), None);
+    assert_eq!(msi(CODE, Some(0), r"C:\A\msiexecutor.exe"), None);
+    assert_eq!(
+        msi_code(OsStr::new(CODE), Some(1), None),
+        Some(Ok(CODE.to_string()))
+    );
+}
+
+/// 운영체제 대신 정해진 답을 주는 `Probe`.
+struct FakeProbe {
+    exe: Result<ExeFacts, Fallback>,
+    msi: Result<Vec<MsiContext>, ()>,
+    system_dir: Option<PathBuf>,
+}
+
+const FACTS: ExeFacts = ExeFacts {
+    id: FileId {
+        volume: 7,
+        id: [3; 16],
+    },
+    size: 1234,
+    last_write: 10,
+    change_time: 11,
+};
+
+impl FakeProbe {
+    fn good() -> Self {
+        FakeProbe {
+            exe: Ok(FACTS),
+            msi: Ok(vec![MsiContext::Machine]),
+            system_dir: Some(PathBuf::from(r"C:\Windows\System32")),
+        }
+    }
+}
+
+impl Probe for FakeProbe {
+    fn exe_file(&self, _path: &Path) -> Result<ExeFacts, Fallback> {
+        self.exe
+    }
+    fn msi_contexts(&self, _product_code: &str) -> Result<Vec<MsiContext>, ()> {
+        self.msi.clone()
+    }
+    fn system_dir(&self) -> Option<PathBuf> {
+        self.system_dir.clone()
+    }
+    fn current_sid(&self) -> Option<OsString> {
+        os("S-1-5-21-1")
+    }
+}
+
+fn exe_entry(view: View) -> RawEntry {
+    let mut values = named("App");
+    values.uninstall_string = os(r#""C:\Program Files\App\unins000.exe" /x"#);
+    values.publisher = os("Maker");
+    values.install_location = os(r#" "C:\Program Files\App\" "#);
+    entry(view, "App_is1", values)
+}
+
+fn msi_entry(view: View) -> RawEntry {
+    let mut values = named("Msi App");
+    values.uninstall_string = os(&format!("MsiExec.exe /I{CODE}"));
+    values.windows_installer = Some(1);
+    entry(view, CODE, values)
+}
+
+#[test]
+fn exe_plans_launch_by_registration_view() {
+    let probe = FakeProbe::good();
+    let plan = plan::build(&exe_entry(View::Hklm32), &probe).unwrap();
+    assert_eq!(plan.launch, Launch::Shell);
+    assert_eq!(
+        plan.exe,
+        PathBuf::from(r"C:\Program Files\App\unins000.exe")
+    );
+    assert_eq!(plan.args, "/x");
+    assert_eq!(plan.exe_facts, FACTS);
+    assert_eq!(plan.msi, None);
+    assert_eq!(plan.sid, None);
+
+    let plan = plan::build(&exe_entry(View::Hkcu), &probe).unwrap();
+    assert_eq!(plan.launch, Launch::CurrentUser);
+    assert_eq!(plan.sid, os("S-1-5-21-1"));
+
+    let view = plan::PlanView::new("t".into(), &plan);
+    assert_eq!(view.name, "App");
+    assert_eq!(view.publisher.as_deref(), Some("Maker"));
+    assert_eq!(
+        view.install_location.as_deref(),
+        Some(r"C:\Program Files\App\")
+    );
+    assert!(!view.may_elevate);
+    let json = serde_json::to_value(&view).unwrap();
+    assert_eq!(json["exe"], r"C:\Program Files\App\unins000.exe");
+    assert_eq!(json["mayElevate"], false);
+    assert_eq!(json["view"], "hkcu");
+
+    // 파일 확인 실패는 그 이유로 설정 화면.
+    let probe = FakeProbe {
+        exe: Err(Fallback::PathMismatch),
+        ..FakeProbe::good()
+    };
+    assert_eq!(
+        plan::build(&exe_entry(View::Hklm64), &probe),
+        Err(Fallback::PathMismatch)
+    );
+    let mut winget = exe_entry(View::Hkcu);
+    winget.values.uninstall_string = os("winget uninstall --id X");
+    assert_eq!(
+        plan::build(&winget, &FakeProbe::good()),
+        Err(Fallback::ExeBoundary)
+    );
+}
+
+#[test]
+fn msi_plans_run_the_system_msiexec_with_an_app_built_command() {
+    let plan = plan::build(&msi_entry(View::Hklm64), &FakeProbe::good()).unwrap();
+    assert_eq!(plan.exe, PathBuf::from(r"C:\Windows\System32\msiexec.exe"));
+    assert_eq!(plan.args, format!("/x {CODE} /norestart"));
+    assert_eq!(plan.launch, Launch::Shell);
+    let msi = plan.msi.clone().unwrap();
+    assert_eq!(
+        (msi.product_code.as_str(), msi.context),
+        (CODE, MsiContext::Machine)
+    );
+    let view = plan::PlanView::new("t".into(), &plan);
+    assert_eq!(view.product_code.as_deref(), Some(CODE));
+    assert!(view.may_elevate);
+
+    let with = |msi: Result<Vec<MsiContext>, ()>| FakeProbe {
+        msi,
+        ..FakeProbe::good()
+    };
+    let build = |view: View, probe: &FakeProbe| plan::build(&msi_entry(view), probe).map(|p| p.msi);
+    assert_eq!(
+        build(View::Hklm64, &with(Ok(vec![]))),
+        Err(Fallback::MsiNotInstalled)
+    );
+    assert_eq!(
+        build(
+            View::Hklm64,
+            &with(Ok(vec![MsiContext::Machine, MsiContext::UserUnmanaged]))
+        ),
+        Err(Fallback::MsiContextMismatch)
+    );
+    assert_eq!(
+        build(View::Hkcu, &with(Ok(vec![MsiContext::Machine]))),
+        Err(Fallback::MsiContextMismatch)
+    );
+    assert_eq!(
+        build(View::Hklm32, &with(Ok(vec![MsiContext::UserManaged]))),
+        Err(Fallback::MsiContextMismatch)
+    );
+    assert_eq!(
+        build(View::Hklm64, &with(Err(()))),
+        Err(Fallback::MsiCheckFailed)
+    );
+    let user = build(View::Hkcu, &with(Ok(vec![MsiContext::UserUnmanaged])))
+        .unwrap()
+        .unwrap();
+    assert_eq!(user.context, MsiContext::UserUnmanaged);
+
+    let no_dir = FakeProbe {
+        system_dir: None,
+        ..FakeProbe::good()
+    };
+    assert_eq!(
+        build(View::Hklm64, &no_dir),
+        Err(Fallback::MsiexecCheckFailed)
+    );
+    let bad_file = FakeProbe {
+        exe: Err(Fallback::FileMissing),
+        ..FakeProbe::good()
+    };
+    assert_eq!(
+        build(View::Hklm64, &bad_file),
+        Err(Fallback::MsiexecCheckFailed)
+    );
+}
+
+#[test]
+fn prepared_results_serialize_for_the_screen() {
+    let json = |p: &Prepared| serde_json::to_value(p).unwrap();
+    assert_eq!(
+        json(&Prepared::Stale),
+        serde_json::json!({ "kind": "stale" })
+    );
+    assert_eq!(
+        json(&Prepared::Elevated),
+        serde_json::json!({ "kind": "elevated" })
+    );
+    assert_eq!(
+        json(&Prepared::Fallback {
+            reason: Fallback::MsiNotInstalled
+        }),
+        serde_json::json!({ "kind": "fallback", "reason": { "kind": "msiNotInstalled" } })
+    );
+    assert_eq!(
+        json(&Prepared::Blocked {
+            block: ProgramBlock::NoRemove
+        }),
+        serde_json::json!({ "kind": "blocked", "block": { "kind": "noRemove" } })
+    );
+    let plan = plan::build(&exe_entry(View::Hklm64), &FakeProbe::good()).unwrap();
+    let value = json(&Prepared::Plan(plan::PlanView::new("tok".into(), &plan)));
+    assert_eq!(value["kind"], "plan");
+    assert_eq!(value["token"], "tok");
+    assert_eq!(value["args"], "/x");
+}
+
+#[cfg(windows)]
+fn plan_token(prepared: Result<Prepared, ProgramError>) -> String {
+    match prepared {
+        Ok(Prepared::Plan(view)) => view.token,
+        other => panic!("계획이 아니다: {other:?}"),
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn plans_are_prepared_from_a_fresh_read_and_taken_once() {
+    let key = TestKey::new("prepare");
+    key.set(
+        r"Uninstall\App_is1",
+        &[
+            ("DisplayName", sz("App")),
+            (
+                "UninstallString",
+                sz(r#""C:\Program Files\App\unins000.exe" /x"#),
+            ),
+        ],
+    );
+    key.set(
+        r"Uninstall\Locked",
+        &[
+            ("DisplayName", sz("Locked")),
+            ("UninstallString", sz(r#""C:\A\u.exe""#)),
+            ("NoRemove", Value::Dword(1)),
+        ],
+    );
+    key.set(
+        r"Uninstall\Winget",
+        &[
+            ("DisplayName", sz("Winget")),
+            ("UninstallString", sz("winget uninstall --id X")),
+        ],
+    );
+    let sources = [key.source(View::Hkcu, "Uninstall")];
+    let probe = FakeProbe::good();
+    let service = ProgramService::default();
+    let list = service.list(&sources, None, false);
+    let names: Vec<_> = list.items.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["App", "Locked", "Winget"]);
+    let prepare = |generation: u64, id: u32, window: &str| {
+        service.prepare(generation, id, window, &probe, None, false)
+    };
+
+    // 막는 항목과 해석 실패는 계획을 만들지 않는다.
+    assert_eq!(
+        prepare(1, 1, "main"),
+        Ok(Prepared::Blocked {
+            block: ProgramBlock::NoRemove
+        })
+    );
+    assert_eq!(
+        prepare(1, 2, "main"),
+        Ok(Prepared::Fallback {
+            reason: Fallback::ExeBoundary
+        })
+    );
+    // 관리자 권한이면 무엇도 준비하지 않는다.
+    assert_eq!(
+        service.prepare(1, 0, "main", &probe, None, true),
+        Ok(Prepared::Elevated)
+    );
+    // 지난 세대, 없는 ID.
+    assert_eq!(prepare(0, 0, "main"), Ok(Prepared::Stale));
+    assert_eq!(prepare(1, 9, "main"), Ok(Prepared::Stale));
+
+    // 계획은 토큰·창이 맞을 때 한 번만 꺼낸다. 틀린 시도는 보관한 계획을 건드리지 않는다.
+    let token = plan_token(prepare(1, 0, "main"));
+    assert_eq!(token.len(), 32);
+    assert!(service.take_plan("wrong", "main").is_none());
+    assert!(service.take_plan(&token, "other").is_none());
+    let plan: Plan = service.take_plan(&token, "main").expect("계획");
+    assert_eq!(plan.key_name, OsString::from("App_is1"));
+    assert_eq!(plan.launch, Launch::CurrentUser);
+    assert!(
+        service.take_plan(&token, "main").is_none(),
+        "두 번째는 없다"
+    );
+
+    // 새 계획은 이전 계획을 버린다.
+    let first = plan_token(prepare(1, 0, "main"));
+    let second = plan_token(prepare(1, 0, "main"));
+    assert_ne!(first, second);
+    assert!(service.take_plan(&first, "main").is_none());
+    assert!(service.take_plan(&second, "main").is_some());
+
+    // 목록을 새로 불러오면 보관한 계획은 쓸 수 없다.
+    let token = plan_token(prepare(1, 0, "main"));
+    service.list(&sources, None, false);
+    assert!(service.take_plan(&token, "main").is_none());
+
+    // 목록 뒤에 등록이 바뀌면(표시 값 하나라도) 다시 불러오게 한다.
+    key.set(r"Uninstall\App_is1", &[("DisplayVersion", sz("2.0"))]);
+    assert_eq!(prepare(2, 0, "main"), Ok(Prepared::Stale));
+    service.list(&sources, None, false);
+    assert!(matches!(prepare(3, 0, "main"), Ok(Prepared::Plan(_))));
+
+    // 등록이 없어져도 다시 불러오게 한다.
+    drop(key);
+    assert_eq!(prepare(3, 0, "main"), Ok(Prepared::Stale));
+}
+
+/// 이 PC의 실제 등록 전부에 대해 준비만 해 본다(읽기와 파일 열기만, 실행하지 않음). MSI 조회와 파일 확인이
+/// 실제 Windows에서 동작하는지 본다. 결과 분포는 `--nocapture`로 볼 수 있다.
+#[cfg(windows)]
+#[test]
+fn this_pc_entries_can_be_prepared_without_running_anything() {
+    use super::plan::SystemProbe;
+    let probe = SystemProbe;
+    let msiexec = probe.system_dir().expect("시스템 폴더").join("msiexec.exe");
+    assert!(probe.exe_file(&msiexec).is_ok(), "msiexec 확인");
+    let me = std::env::current_exe().unwrap();
+    assert!(probe.exe_file(&me).is_ok() || cfg!(not(target_os = "windows")));
+    assert_eq!(
+        probe.exe_file(&me.with_file_name("no-such-file.exe")),
+        Err(Fallback::FileMissing)
+    );
+    assert_eq!(
+        probe.exe_file(me.parent().unwrap()),
+        Err(Fallback::NotPlainFile)
+    );
+
+    let service = ProgramService::default();
+    let list = service.list(
+        &registry::production_sources(),
+        self_dir().as_deref(),
+        false,
+    );
+    let mut tally = std::collections::BTreeMap::<String, u32>::new();
+    let mut msi_plans = 0;
+    for row in &list.items {
+        let result = service
+            .prepare(
+                list.generation,
+                row.id,
+                "main",
+                &probe,
+                self_dir().as_deref(),
+                false,
+            )
+            .unwrap();
+        let label = match &result {
+            Prepared::Plan(view) => {
+                if view.product_code.is_some() {
+                    msi_plans += 1;
+                }
+                "plan".to_string()
+            }
+            other => format!("{other:?}"),
+        };
+        *tally.entry(label).or_default() += 1;
+    }
+    println!("{tally:#?}");
+    assert!(tally.get("plan").copied().unwrap_or(0) > 0, "{tally:?}");
+    // MSI로 설치된 프로그램이 하나라도 있으면 그중 일부는 MSI 계획이 돼야 한다(조회 규칙 확인).
+    if list.items.iter().any(|r| r.msi && r.view != View::Hkcu) {
+        assert!(msi_plans > 0, "{tally:?}");
+    }
+    assert!(
+        !tally.keys().any(|k| k.contains("MsiCheckFailed")),
+        "{tally:?}"
+    );
 }

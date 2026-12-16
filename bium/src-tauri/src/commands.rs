@@ -3,7 +3,7 @@
 //! 이 명령들은 `async`가 아니어서 메인 스레드에서 실행된다. 그래서 오래 걸리는 일은 하지 않고,
 //! 스캔은 전용 스레드를 만들어 넘긴 뒤 바로 돌아온다.
 
-use crate::programs::{self, ProgramError, ProgramList, ProgramService};
+use crate::programs::{self, Prepared, ProgramError, ProgramList, ProgramService};
 use crate::scan::NodeId;
 use crate::scan::duplicates::{DupFilePage, DupGroupPage, MinSize};
 use crate::scan::locations::{self, ChainError, Environment, LocationKind, LocationReport};
@@ -437,8 +437,44 @@ pub async fn programs_list(
         service.list(
             &programs::registry::production_sources(),
             programs::self_dir().as_deref(),
+            programs::plan::is_elevated(),
         )
     })
     .await
     .map_err(|_| ProgramError::Failed)
+}
+
+/// 제거 준비(v0.7 설계 2.3). 화면은 목록 세대와 행 ID만 보낸다. Rust가 키를 다시 읽어 실행 계획을 만들고
+/// 일회용 토큰과 함께 보관한 뒤, 확인 창에 보일 내용(또는 설정 화면으로 넘기는 이유)을 돌려준다.
+/// 아무것도 실행하지 않는다. 토큰은 이 창에만 쓸 수 있다.
+#[tauri::command]
+pub async fn programs_prepare(
+    generation: u64,
+    id: u32,
+    window: tauri::WebviewWindow,
+    service: State<'_, Arc<ProgramService>>,
+) -> Result<Prepared, ProgramError> {
+    let service = Arc::clone(service.inner());
+    let label = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        service.prepare(
+            generation,
+            id,
+            &label,
+            &programs::plan::SystemProbe,
+            programs::self_dir().as_deref(),
+            programs::plan::is_elevated(),
+        )
+    })
+    .await
+    .map_err(|_| ProgramError::Failed)?
+}
+
+/// Windows 설정의 "설치된 앱"을 연다(설계 U5). 고정된 주소이고 인수가 없다.
+#[tauri::command]
+pub async fn programs_open_settings() -> Result<(), ProgramError> {
+    tauri::async_runtime::spawn_blocking(system_paths::open_installed_apps)
+        .await
+        .map_err(|_| ProgramError::Failed)?
+        .map_err(|_| ProgramError::Failed)
 }

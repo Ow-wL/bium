@@ -1,9 +1,9 @@
 // 설치된 프로그램 화면(v0.7 설계 6장, F-UNI-1). 목록은 레지스트리를 읽기만 해서 만든다.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { TFunction } from "i18next";
 import { formatBytes, formatNumber } from "../../lib/format";
-import { listPrograms, type ProgramBlock, type ProgramList, type ProgramView } from "./api";
+import { listPrograms, prepareUninstall, type ProgramList, type ProgramRow } from "./api";
+import { UninstallDialog, blockText, viewText, type UninstallFlow } from "./UninstallDialog";
 
 /** `active`가 처음 true가 될 때 목록을 읽는다(앱 시작 때 레지스트리를 읽지 않게). */
 export function ProgramsPanel({ active }: { active: boolean }) {
@@ -13,6 +13,9 @@ export function ProgramsPanel({ active }: { active: boolean }) {
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [query, setQuery] = useState("");
+  const [flow, setFlow] = useState<UninstallFlow>({ phase: "idle" });
+  // 창을 닫으면 초점을 누른 버튼으로 돌려준다(설계 6장).
+  const opener = useRef<HTMLElement | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -44,6 +47,31 @@ export function ProgramsPanel({ active }: { active: boolean }) {
   }, [list, query, locale]);
 
   const total = list?.items.length ?? 0;
+
+  async function startUninstall(row: ProgramRow, button: HTMLElement) {
+    if (!list) return;
+    opener.current = button;
+    setFlow({ phase: "preparing", name: row.name });
+    try {
+      const result = await prepareUninstall(list.generation, row.id);
+      setFlow({ phase: "prepared", name: row.name, result });
+    } catch {
+      setFlow({ phase: "error", name: row.name });
+    }
+  }
+
+  function closeDialog() {
+    setFlow({ phase: "idle" });
+    const target = opener.current;
+    opener.current = null;
+    // 목록을 다시 불러와 버튼이 없어졌으면 초점을 옮기지 않는다.
+    if (target?.isConnected) target.focus();
+  }
+
+  function reloadFromDialog() {
+    closeDialog();
+    void load();
+  }
 
   return (
     <div className="programs-view">
@@ -90,6 +118,11 @@ export function ProgramsPanel({ active }: { active: boolean }) {
               .join(" ")}
           </p>
         )}
+        {list?.elevated && (
+          <p className="notice programs-notice" role="alert">
+            {t("programs.elevatedNotice")}
+          </p>
+        )}
         {failed ? (
           <p role="alert" className="rec-message">
             {t("programs.failed")}
@@ -104,6 +137,9 @@ export function ProgramsPanel({ active }: { active: boolean }) {
               <span role="columnheader">{t("programs.columns.installed")}</span>
               <span role="columnheader">{t("programs.columns.size")}</span>
               <span role="columnheader">{t("programs.columns.view")}</span>
+              <span role="columnheader" className="visually-hidden">
+                {t("programs.columns.action")}
+              </span>
             </div>
             <div className="rec-rows" role="rowgroup">
               {rows.map((row) => (
@@ -132,22 +168,26 @@ export function ProgramsPanel({ active }: { active: boolean }) {
                   <span role="cell">
                     <span className="badge">{viewText(t, row.view)}</span>
                   </span>
+                  <span role="cell" className="programs-action">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      aria-label={t("programs.uninstallLabel", { name: row.name, view: viewText(t, row.view) })}
+                      disabled={!!row.block || list.elevated || flow.phase !== "idle" || loading}
+                      onClick={(event) => void startUninstall(row, event.currentTarget)}
+                    >
+                      {t("programs.uninstall")}
+                    </button>
+                  </span>
                 </div>
               ))}
             </div>
           </div>
         )}
       </section>
+      <UninstallDialog flow={flow} onClose={closeDialog} onReload={reloadFromDialog} />
     </div>
   );
-}
-
-function viewText(t: TFunction, view: ProgramView): string {
-  return t(`programs.views.${view}`);
-}
-
-function blockText(t: TFunction, block: ProgramBlock): string {
-  return t(`programs.blocks.${block.kind}`);
 }
 
 /** YYYY-MM-DD를 지역 형식 날짜로. 달력 계산은 Rust가 이미 확인했다. */

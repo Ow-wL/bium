@@ -4,8 +4,12 @@
 //! 값 정리·거르기·막는 항목 판정은 순수 함수라 레지스트리 없이 시험한다(`tests.rs`).
 //! 화면은 목록 세대 번호와 순번 ID만 받는다(경로·명령 문자열을 화면에서 받지 않는다).
 
+pub mod command;
+pub mod plan;
 pub mod registry;
 
+use command::Fallback;
+use plan::{Plan, PlanView, Probe};
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -87,6 +91,8 @@ pub struct ProgramList {
     /// 읽지 못하고 건너뛴 하위 키 수.
     pub skipped: u32,
     pub unreadable: Vec<View>,
+    /// 비움이 관리자 권한으로 실행 중이다. 제거 실행을 모두 끈다(설계 U6).
+    pub elevated: bool,
 }
 
 /// 목록을 만들지 못한 이유. JSON 모양: `{ "kind": "failed" }`
@@ -94,6 +100,22 @@ pub struct ProgramList {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ProgramError {
     Failed,
+}
+
+/// `programs_prepare` 결과(설계 5장). JSON 모양: `{ "kind": "plan", "token": "...", ... }`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Prepared {
+    /// 확인 창에 보일 계획. 실행할 때 화면은 `token`만 돌려보낸다.
+    Plan(PlanView),
+    /// 비움이 실행하지 않는다. Windows 설정의 "설치된 앱"에서 제거하도록 안내한다.
+    Fallback { reason: Fallback },
+    /// 막는 항목(설계 U10).
+    Blocked { block: ProgramBlock },
+    /// 비움이 관리자 권한으로 실행 중이다.
+    Elevated,
+    /// 목록을 만든 뒤 등록이 바뀌었거나 없어졌다(또는 지난 목록). 다시 불러와야 한다.
+    Stale,
 }
 
 /// 목록에 넣는지(설계 U1). 이름이 있고, 시스템 구성 요소·다른 제품의 업데이트가 아닌 것.
@@ -276,11 +298,23 @@ pub fn build_rows(
     (kept.into_iter().map(|(_, entry)| entry).collect(), rows)
 }
 
-/// 마지막으로 만든 목록. ②(실행 계획)가 세대와 ID로 등록을 찾는다.
+/// 마지막으로 만든 목록과 그때 읽은 곳. 실행 계획은 같은 곳에서 키를 다시 읽는다.
 #[derive(Debug, Default)]
 struct Listing {
     generation: u64,
+    sources: Vec<registry::Source>,
     entries: Vec<RawEntry>,
+    /// 확인 창에 보낸 계획 하나. 새 계획·새 목록이 이것을 버린다.
+    pending: Option<Pending>,
+}
+
+/// 보관한 계획. 발급한 목록 세대와 창에 묶인다(설계 2.3).
+#[derive(Debug)]
+struct Pending {
+    token: String,
+    generation: u64,
+    window: String,
+    plan: Plan,
 }
 
 /// 프로그램 목록 관리자. 명령들이 함께 쓴다.
@@ -291,28 +325,104 @@ pub struct ProgramService {
 
 impl ProgramService {
     /// 레지스트리를 읽어 새 목록을 만든다. 부를 때마다 세대가 바뀐다.
-    pub fn list(&self, sources: &[registry::Source], self_dir: Option<&Path>) -> ProgramList {
+    pub fn list(
+        &self,
+        sources: &[registry::Source],
+        self_dir: Option<&Path>,
+        elevated: bool,
+    ) -> ProgramList {
         let read = registry::read(sources);
         let (entries, items) = build_rows(read.entries, self_dir);
         let mut listing = self.listing.lock().unwrap_or_else(|e| e.into_inner());
         listing.generation += 1;
+        listing.sources = sources.to_vec();
         listing.entries = entries;
+        listing.pending = None;
         ProgramList {
             generation: listing.generation,
             items,
             skipped: read.skipped,
             unreadable: read.unreadable,
+            elevated,
         }
     }
 
-    /// 지금 목록의 등록 하나(세대가 다르면 `None`).
-    #[allow(dead_code)] // ②(실행 계획)에서 쓴다.
-    pub fn entry(&self, generation: u64, id: u32) -> Option<RawEntry> {
+    /// 지금 목록의 등록 하나와 그 등록을 읽은 곳(세대가 다르면 `None`).
+    fn entry(&self, generation: u64, id: u32) -> Option<(RawEntry, registry::Source)> {
         let listing = self.listing.lock().unwrap_or_else(|e| e.into_inner());
         if listing.generation != generation {
             return None;
         }
-        listing.entries.get(id as usize).cloned()
+        let entry = listing.entries.get(id as usize)?.clone();
+        let source = listing
+            .sources
+            .iter()
+            .find(|s| s.view == entry.view)?
+            .clone();
+        Some((entry, source))
+    }
+
+    /// 제거 준비(설계 2.3). 키를 다시 읽어 목록 때와 같은지 보고, 막는 항목을 다시 판정한 뒤 실행 계획을 만든다.
+    /// 계획은 일회용 토큰과 함께 보관하고 화면에는 보일 내용만 돌려준다. 아무것도 실행하지 않는다.
+    pub fn prepare(
+        &self,
+        generation: u64,
+        id: u32,
+        window: &str,
+        probe: &dyn Probe,
+        self_dir: Option<&Path>,
+        elevated: bool,
+    ) -> Result<Prepared, ProgramError> {
+        if elevated {
+            return Ok(Prepared::Elevated);
+        }
+        let Some((listed, source)) = self.entry(generation, id) else {
+            return Ok(Prepared::Stale);
+        };
+        match registry::read_key(&source, &listed.key_name) {
+            registry::KeyRead::Present(values) if *values == listed.values => {}
+            _ => return Ok(Prepared::Stale),
+        }
+        if let Some(block) = block_of(&listed, self_dir) {
+            return Ok(Prepared::Blocked { block });
+        }
+        let plan = match plan::build(&listed, probe) {
+            Ok(plan) => plan,
+            Err(reason) => return Ok(Prepared::Fallback { reason }),
+        };
+        let token = crate::delete::journal::JobId::new()
+            .map_err(|_| ProgramError::Failed)?
+            .as_str()
+            .to_string();
+        let view = PlanView::new(token.clone(), &plan);
+        let mut listing = self.listing.lock().unwrap_or_else(|e| e.into_inner());
+        // 키를 읽는 동안 목록을 새로 불러왔으면 이 계획은 지난 목록의 것이다.
+        if listing.generation != generation {
+            return Ok(Prepared::Stale);
+        }
+        listing.pending = Some(Pending {
+            token,
+            generation,
+            window: window.to_string(),
+            plan,
+        });
+        Ok(Prepared::Plan(view))
+    }
+
+    /// 보관한 계획을 한 번만 꺼낸다(설계 2.3). 토큰·창·목록 세대가 모두 맞아야 하고, 맞으면 비운다.
+    /// 틀린 토큰으로는 보관한 계획을 건드리지 않는다.
+    #[cfg_attr(not(test), allow(dead_code))] // ③(실행)에서 쓴다.
+    pub fn take_plan(&self, token: &str, window: &str) -> Option<Plan> {
+        let mut listing = self.listing.lock().unwrap_or_else(|e| e.into_inner());
+        let generation = listing.generation;
+        let matches = listing
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.token == token && p.window == window && p.generation == generation);
+        if !matches {
+            return None;
+        }
+        listing.pending.take().map(|p| p.plan)
     }
 }
 

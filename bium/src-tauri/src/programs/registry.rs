@@ -3,7 +3,8 @@
 //! 읽을 곳(`Source`)은 주입한다. 앱은 `production_sources()`의 3곳을, 테스트는
 //! `HKCU\Software\BiumTest\<난수>\...` 아래의 테스트 전용 키를 넘긴다.
 
-use super::{RawEntry, View};
+use super::{RawEntry, RawValues, View};
+use std::ffi::OsStr;
 
 /// 레지스트리 루트.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,9 +68,24 @@ pub fn read(sources: &[Source]) -> ReadResult {
     result
 }
 
+/// 등록 키 하나를 다시 읽은 결과(설계 3.1 등록 관찰의 바탕).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyRead {
+    Present(Box<RawValues>),
+    /// 키를 열려 했고 "없음" 오류를 받았다(`Uninstall` 키 자체가 없는 경우 포함).
+    Absent,
+    /// 그 밖의 오류. 읽기 실패를 "없음"으로 취급하지 않는다(설계 2.1).
+    Unknown,
+}
+
+/// `source` 아래의 하위 키 `key_name` 하나를 읽는다.
+pub fn read_key(source: &Source, key_name: &OsStr) -> KeyRead {
+    imp::read_key(source, key_name)
+}
+
 #[cfg(windows)]
 mod imp {
-    use super::{Root, Source};
+    use super::{KeyRead, Root, Source};
     use crate::delete::sync::registry_text;
     use crate::programs::{RawEntry, RawValues, View};
     use std::ffi::{OsStr, OsString};
@@ -118,12 +134,28 @@ mod imp {
         }
     }
 
-    pub fn read_source(source: &Source) -> Option<(Vec<RawEntry>, u32)> {
-        let root = match source.root {
+    fn root(source: &Source) -> HKEY {
+        match source.root {
             Root::LocalMachine => HKEY_LOCAL_MACHINE,
             Root::CurrentUser => HKEY_CURRENT_USER,
+        }
+    }
+
+    pub fn read_key(source: &Source, key_name: &OsStr) -> KeyRead {
+        let uninstall = match open(root(source), OsStr::new(&source.path), source.view) {
+            Some(Some(key)) => key,
+            Some(None) => return KeyRead::Absent,
+            None => return KeyRead::Unknown,
         };
-        let Some(uninstall) = open(root, OsStr::new(&source.path), source.view)? else {
+        match open(uninstall.0, key_name, source.view) {
+            Some(Some(key)) => KeyRead::Present(Box::new(values(&key))),
+            Some(None) => KeyRead::Absent,
+            None => KeyRead::Unknown,
+        }
+    }
+
+    pub fn read_source(source: &Source) -> Option<(Vec<RawEntry>, u32)> {
+        let Some(uninstall) = open(root(source), OsStr::new(&source.path), source.view)? else {
             return Some((Vec::new(), 0));
         };
         let mut entries = Vec::new();
@@ -282,8 +314,13 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::Source;
+    use super::{KeyRead, Source};
     use crate::programs::RawEntry;
+    use std::ffi::OsStr;
+
+    pub fn read_key(_source: &Source, _key_name: &OsStr) -> KeyRead {
+        KeyRead::Unknown
+    }
 
     pub fn read_source(_source: &Source) -> Option<(Vec<RawEntry>, u32)> {
         None

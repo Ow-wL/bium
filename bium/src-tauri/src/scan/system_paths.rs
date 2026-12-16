@@ -80,6 +80,12 @@ pub fn open_recycle_bin() -> Result<(), ()> {
     imp::shell_execute("open", std::ffi::OsStr::new("shell:RecycleBinFolder"))
 }
 
+/// Windows 설정의 "설치된 앱" 화면을 연다(v0.7 설계 U5). 고정된 주소(`ms-settings:appsfeatures`)이고 인수가 없다.
+pub fn open_installed_apps() -> Result<(), ()> {
+    let _com = ComGuard::init(Apartment::Single).ok_or(())?;
+    imp::shell_execute("open", std::ffi::OsStr::new("ms-settings:appsfeatures"))
+}
+
 /// 네트워크 경로(UNC, 네트워크 드라이브)인지. 정리 추천은 이 PC의 디스크만 다룬다.
 pub fn is_remote(path: &Path) -> bool {
     imp::is_remote(path)
