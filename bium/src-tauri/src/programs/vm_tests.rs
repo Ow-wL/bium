@@ -246,6 +246,8 @@ impl Responder {
             let mut dialogs = Vec::new();
             let mut pid = None;
             let mut reported = false;
+            let started = Instant::now();
+            let mut next_dump = Duration::from_secs(5);
             while !flag.load(Ordering::SeqCst) {
                 if pid.is_none() {
                     pid = invoked_pid(&log);
@@ -266,6 +268,18 @@ impl Responder {
                                 w.pid, w.image, w.title, w.text
                             );
                         }
+                    }
+                    // 답할 창을 아직 못 찾았으면 진단용으로 창 구조를 한 번씩 남긴다(5초, 20초, 60초).
+                    if answered.is_empty() && started.elapsed() >= next_dump {
+                        println!("--- {}초: 창 목록", started.elapsed().as_secs());
+                        for line in win::describe(pid) {
+                            println!("{line}");
+                        }
+                        next_dump = match next_dump.as_secs() {
+                            5 => Duration::from_secs(20),
+                            20 => Duration::from_secs(60),
+                            _ => Duration::MAX,
+                        };
                     }
                     let ours: Vec<&win::Window> = windows.iter().filter(|w| w.pid == pid).collect();
                     match ours.as_slice() {
@@ -319,9 +333,9 @@ mod win {
         QueryFullProcessImageNameW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetDlgItem, GetWindowTextW, GetWindowThreadProcessId, IDNO,
-        IDYES, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COMMAND,
-        WM_GETTEXT,
+        EnumChildWindows, EnumWindows, GetClassNameW, GetDlgCtrlID, GetDlgItem, GetWindowTextW,
+        GetWindowThreadProcessId, IDNO, IDYES, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG,
+        SendMessageTimeoutW, WM_COMMAND, WM_GETTEXT,
     };
 
     pub struct Window {
@@ -415,6 +429,50 @@ mod win {
             }
         }
         found
+    }
+
+    /// 진단: 보이는 최상위 창 전부(프로세스·클래스·제목)와, `pid`의 최상위 창(보이지 않는 것 포함)의 자식 컨트롤.
+    pub fn describe(pid: u32) -> Vec<String> {
+        let mut handles: Vec<isize> = Vec::new();
+        unsafe { EnumWindows(Some(collect), &mut handles as *mut Vec<isize> as LPARAM) };
+        let mut lines = Vec::new();
+        for handle in handles {
+            let hwnd = handle as HWND;
+            let mut owner = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, &mut owner) };
+            let visible = unsafe { IsWindowVisible(hwnd) } != 0;
+            if !visible && owner != pid {
+                continue;
+            }
+            let image = image_name(owner).unwrap_or_default();
+            let file = image.rsplit('\\').next().unwrap_or("").to_string();
+            lines.push(format!(
+                "창 {handle:#x} PID {owner} {file} 보임 {visible} 클래스 {:?} 제목 {:?}",
+                class_of(hwnd),
+                text_of(hwnd)
+            ));
+            if owner == pid {
+                let mut children: Vec<isize> = Vec::new();
+                unsafe {
+                    EnumChildWindows(
+                        hwnd,
+                        Some(collect),
+                        &mut children as *mut Vec<isize> as LPARAM,
+                    )
+                };
+                for child in children {
+                    let child = child as HWND;
+                    lines.push(format!(
+                        "    자식 ID {} 클래스 {:?} 글자 {:?} 보임 {}",
+                        unsafe { GetDlgCtrlID(child) },
+                        class_of(child),
+                        control_text(child),
+                        unsafe { IsWindowVisible(child) } != 0
+                    ));
+                }
+            }
+        }
+        lines
     }
 
     /// 대화 상자에 예(`IDYES`)나 아니요(`IDNO`) 단추를 누른 것과 같은 알림(`BN_CLICKED`, 단추 창 포함)을 보낸다.
