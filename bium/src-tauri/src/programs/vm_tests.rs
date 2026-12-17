@@ -17,7 +17,8 @@
 //!   (테스트 실행 파일은 설치본이 아니다. "비움 자신" 막음은 1·2층 테스트가 본다). UAC 창은 여기서 볼 수 없어
 //!   손 확인(설계 8장)에서 본다.
 //! - `msiexec /x`는 "이 제품을 제거하시겠습니까?" 확인 창을 띄운다. 사용자가 누르는 대신, 이번 실행이 띄운
-//!   프로세스(`invoked` 기록의 PID)의 그 창(예·아니요 단추가 있는 대화 상자)이 정확히 하나일 때만 답을 보낸다.
+//!   프로세스(`invoked` 기록의 PID)의 그 창이 정확히 하나일 때만 답을 보낸다. 이 창은 메시지 상자가 아니라
+//!   `msiexec`의 대화 상자다(VM 실행에서 본 구조: `#32770`, 단추 3001 "&Yes"·3002 "&No", 본문 3000).
 //! - 실행 직전마다 대상이 합성 패키지인지(뷰·제품 코드·실행 파일·인수) 다시 대조한다.
 
 use super::job::{self, LogStatus, RunError};
@@ -332,9 +333,14 @@ mod win {
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
     };
+    /// `msiexec /x` 확인 창의 컨트롤 ID(Actions 실행 50095492584에서 본 값. 메시지 상자의 `IDYES`·`IDNO`가 아니다).
+    const CONFIRM_BODY: i32 = 3000;
+    const CONFIRM_YES: i32 = 3001;
+    const CONFIRM_NO: i32 = 3002;
+
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumChildWindows, EnumWindows, GetClassNameW, GetDlgCtrlID, GetDlgItem, GetWindowTextW,
-        GetWindowThreadProcessId, IDNO, IDYES, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG,
+        GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG,
         SendMessageTimeoutW, WM_COMMAND, WM_GETTEXT,
     };
 
@@ -399,7 +405,8 @@ mod win {
         (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
     }
 
-    /// 보이는 최상위 대화 상자(`#32770`) 중 예·아니요 단추가 모두 있는 것과 그 프로세스.
+    /// 보이는 최상위 대화 상자(`#32770`) 중 `msiexec` 확인 창 구조(본문·예·아니요 단추 ID, 단추 글자 있음)인 것과
+    /// 그 프로세스.
     pub fn yes_no_dialogs() -> Vec<Window> {
         let mut handles: Vec<isize> = Vec::new();
         unsafe { EnumWindows(Some(collect), &mut handles as *mut Vec<isize> as LPARAM) };
@@ -411,20 +418,21 @@ mod win {
             }
             let mut pid = 0;
             unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-            let has = |id: i32| !unsafe { GetDlgItem(hwnd, id) }.is_null();
-            if has(IDYES) && has(IDNO) {
-                // 메시지 상자의 본문은 ID 0xFFFF인 정적 텍스트다.
-                let body = unsafe { GetDlgItem(hwnd, 0xFFFF) };
+            let item = |id: i32| unsafe { GetDlgItem(hwnd, id) };
+            let labelled = |id: i32| {
+                let button = item(id);
+                !button.is_null()
+                    && class_of(button) == "Button"
+                    && !control_text(button).is_empty()
+            };
+            let body = item(CONFIRM_BODY);
+            if !body.is_null() && labelled(CONFIRM_YES) && labelled(CONFIRM_NO) {
                 found.push(Window {
                     handle,
                     pid,
                     image: image_name(pid),
                     title: text_of(hwnd),
-                    text: if body.is_null() {
-                        String::new()
-                    } else {
-                        control_text(body)
-                    },
+                    text: control_text(body),
                 });
             }
         }
@@ -475,10 +483,10 @@ mod win {
         lines
     }
 
-    /// 대화 상자에 예(`IDYES`)나 아니요(`IDNO`) 단추를 누른 것과 같은 알림(`BN_CLICKED`, 단추 창 포함)을 보낸다.
+    /// 확인 창에 예나 아니요 단추를 누른 것과 같은 알림(`BN_CLICKED`, 단추 창 포함)을 보낸다.
     pub fn answer(handle: isize, yes: bool) {
         let hwnd = handle as HWND;
-        let id = if yes { IDYES } else { IDNO };
+        let id = if yes { CONFIRM_YES } else { CONFIRM_NO };
         let button = unsafe { GetDlgItem(hwnd, id) };
         // WPARAM: 아래 16비트 = 컨트롤 ID, 위 16비트 = 알림 코드(BN_CLICKED = 0).
         let ok = unsafe { PostMessageW(hwnd, WM_COMMAND, id as usize, button as LPARAM) };
