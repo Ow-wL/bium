@@ -195,24 +195,30 @@ mod tests {
     const VM_TESTS: &str = "delete/recycle/vm_tests.rs";
 
     /// VM 통합 테스트 파일은 `vm-tests` 기능을 켠 시험 빌드에서만 선언된다(제품 빌드에 들어가지 않는다).
+    /// 휴지통(v0.5)과 제거 실행(v0.7) 두 곳. 제거 실행 쪽은 소스 검사에서 빼지 않는다(실행·쓰기 API가 없어야 한다).
     #[test]
     fn vm_tests_are_declared_only_for_feature_gated_test_builds() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        assert!(src.join(VM_TESTS).exists());
-        let parent = std::fs::read_to_string(src.join("delete/recycle.rs"))
-            .unwrap()
-            .replace("\r\n", "\n");
-        let declared: Vec<usize> = parent
-            .match_indices("mod vm_tests;")
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(declared.len(), 1, "선언은 한 번");
-        let before = &parent[..declared[0]];
-        let attribute = before.trim_end().lines().last().unwrap().trim();
-        assert_eq!(
-            attribute,
-            "#[cfg(all(test, windows, feature = \"vm-tests\"))]"
-        );
+        for (file, parent) in [
+            (VM_TESTS, "delete/recycle.rs"),
+            ("programs/vm_tests.rs", "programs/mod.rs"),
+        ] {
+            assert!(src.join(file).exists(), "{file}");
+            let parent = std::fs::read_to_string(src.join(parent))
+                .unwrap()
+                .replace("\r\n", "\n");
+            let declared: Vec<usize> = parent
+                .match_indices("mod vm_tests;")
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(declared.len(), 1, "{file}: 선언은 한 번");
+            let before = &parent[..declared[0]];
+            let attribute = before.trim_end().lines().last().unwrap().trim();
+            assert_eq!(
+                attribute, "#[cfg(all(test, windows, feature = \"vm-tests\"))]",
+                "{file}"
+            );
+        }
     }
 
     /// 첫 테스트 모듈(`#[cfg(test)]` 다음 줄이 `mod`) 앞까지가 제품 코드다.

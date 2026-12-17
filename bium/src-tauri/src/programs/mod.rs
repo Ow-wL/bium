@@ -525,3 +525,8 @@ pub fn self_dir() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests;
+
+/// 3층: 합성 MSI·NSIS 패키지로 실제 제거 프로그램을 실행하는 통합 테스트. `vm-tests` 기능을 켠 시험 빌드에만
+/// 들어가고, 일회용 VM에서만 돈다(`vm_tests.rs` 맨 위 참고).
+#[cfg(all(test, windows, feature = "vm-tests"))]
+mod vm_tests;

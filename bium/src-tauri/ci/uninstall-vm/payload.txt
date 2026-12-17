@@ -1,0 +1,1 @@
+Bium VM test payload. This file exists only on a disposable GitHub Actions VM.
