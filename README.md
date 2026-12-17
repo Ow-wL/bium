@@ -4,7 +4,7 @@ PC 저장 공간을 빠르게 파악하고, 안전하게 비우는 Windows 디�
 
 A Windows disk cleaner that shows what fills your PC and frees space safely. (English summary at the bottom.)
 
-> 지금은 **v0.6**입니다. 폴더를 스캔해 용량을 보여주고, 정리할 만한 파일과 중복 파일을 찾고, 고른 파일을 **휴지통으로** 보냅니다(영구 삭제는 하지 않습니다). 중복 파일은 남길 파일을 하나 고르고 나머지를 휴지통으로 보낼 수 있습니다. 폴더 삭제와 프로그램 제거는 아직 없습니다.
+> 지금은 **v0.7**입니다. 폴더를 스캔해 용량을 보여주고, 정리할 만한 파일과 중복 파일을 찾고, 고른 파일을 **휴지통으로** 보냅니다(영구 삭제는 하지 않습니다). 중복 파일은 남길 파일을 하나 고르고 나머지를 휴지통으로 보낼 수 있습니다. **설치된 프로그램 목록**을 보고 그 프로그램의 제거 프로그램을 실행할 수 있습니다(제거 뒤 남은 파일 정리는 아직 없습니다). 폴더 삭제는 아직 없습니다.
 
 ![C:\Program Files를 스캔한 결과 화면: 위에는 파일 종류별 색으로 칠한 트리맵, 아래에는 크기순 폴더 목록](docs/images/scan-result.png)
 
@@ -29,10 +29,11 @@ A Windows disk cleaner that shows what fills your PC and frees space safely. (En
 - 결과 화면의 **중복 파일** 탭에서 내용이 완전히 같은 파일을 찾습니다(v0.4). 크기 → 앞부분 해시 → 전체 해시(blake3) 순으로 좁히고, 낭비되는 용량이 큰 묶음부터 보여 줍니다. 최소 크기(기본 1 MB)를 고를 수 있고, 하드 링크는 중복으로 세지 않습니다.
 - 고른 파일을 **휴지통으로 보냅니다**(v0.5). 아래 "휴지통으로 보내기"를 참고하세요.
 - 중복 묶음에서 **남길 파일을 고르고 나머지를 휴지통으로** 보냅니다(v0.6). 아래 "중복 파일 정리"를 참고하세요.
+- 머리글의 **프로그램** 화면에서 설치된 프로그램을 보고, 고른 프로그램의 **제거 프로그램을 실행**합니다(v0.7). 아래 "프로그램 제거"를 참고하세요.
 
 ![정리 추천 탭: 위에는 임시 폴더·다운로드·휴지통 용량 카드, 아래에는 C:\Program Files에서 가장 큰 파일 목록과 주의 표시](docs/images/recommend.png)
 
-앞으로의 계획(폴더 삭제, 프로그램 제거와 잔여물 정리)은 [docs/SPEC.md](docs/SPEC.md) 3장에 있습니다.
+앞으로의 계획(폴더 삭제, 제거 뒤 잔여물 정리)은 [docs/SPEC.md](docs/SPEC.md) 3장에 있습니다.
 
 ## 휴지통으로 보내기 (v0.5)
 
@@ -75,6 +76,31 @@ A Windows disk cleaner that shows what fills your PC and frees space safely. (En
 1. 남길 파일의 내용 변경과 삭제는 막지만, 남길 파일이 든 **상위 폴더의 이름이 바뀌는 것**은 다음 파일을 옮기기 전에만 알아챕니다. 그 사이 옮겨진 한 파일은 휴지통에 있어 되살릴 수 있습니다. (이 PC와 일회용 VM 모두에서 Windows는 남길 파일을 열어 둔 동안 상위 폴더 이름 바꾸기를 거절했습니다.)
 2. 같은 내용인지는 파일의 기본 데이터(내용)를 blake3 해시로만 비교합니다. 대체 데이터 스트림, 속성, 권한은 비교하지 않고, 해시 충돌은 고려하지 않습니다.
 3. 지울 파일은 다시 읽지 않고 파일 ID와 변경 시각으로만 그대로인지 봅니다. 변경 시각을 일부러 되돌리는 프로그램이 내용을 바꾸면 알아채지 못합니다. 그 파일도 휴지통으로 가므로 되살릴 수 있습니다.
+
+## 프로그램 제거 (v0.7)
+
+- 머리글에서 **프로그램**으로 바꾸면 Windows에 등록된 프로그램(`Uninstall` 등록 3곳: 64비트·32비트 시스템 전체, 현재 사용자)을 이름·게시자·버전·설치 날짜·크기·등록 위치와 함께 보여 줍니다. 업데이트와 시스템 구성 요소는 뺍니다. 읽기만 합니다.
+- **제거**를 누르면 확인 창에 등록된 게시자(서명으로 확인한 값이 아님), 설치 위치, 실행할 명령 전문을 보여 줍니다. 처음 초점은 **취소**입니다.
+- 비움은 파일이나 레지스트리를 직접 지우지 않습니다. 그 프로그램이 등록한 **제거 프로그램**을 실행할 뿐이고, 무엇을 지울지는 제거 프로그램이 정합니다.
+  - Windows Installer(MSI) 프로그램은 제품이 실제로 설치돼 있는지 확인한 뒤 비움이 만든 `msiexec /x {제품 코드} /norestart`로 실행합니다(등록된 명령을 그대로 쓰지 않습니다).
+  - 그 밖의 프로그램은 등록된 제거 명령(`UninstallString`)에서 실행 파일과 인수를 엄격한 규칙으로 나눌 수 있고, 실행 파일이 로컬 드라이브의 일반 `.exe`일 때만 실행합니다. 조용히 제거하는 명령은 쓰지 않습니다.
+  - 규칙에 맞지 않으면(대리 실행기, 모호한 경로 등) 실행하지 않고 Windows 설정의 **설치된 앱**을 열어 줍니다.
+- 현재 사용자 설치는 비움과 같은 권한으로만 실행하고, 관리자 권한이 필요하다고 하면 설정 화면으로 안내합니다. 시스템 전체 설치는 Windows가 필요할 때 **그 제거 프로그램에만** 관리자 확인(UAC)을 띄웁니다. 비움을 관리자 권한으로 실행했다면 제거를 막습니다. 한 번에 하나만 제거하고, 제거 중에는 앱 업데이트 설치를 미룹니다.
+- 실행 직전에 등록 값과 실행 파일이 확인 창을 띄울 때와 같은지 다시 보고, 다르면 실행하지 않습니다. 실행 파일은 확인한 뒤 실행할 때까지 다른 프로그램이 바꾸지 못하게 열어 둡니다.
+- 제거 프로그램이 끝나면 결과를 보여 줍니다.
+  - **제거됨**: 제거 프로그램(현재 사용자 설치는 그것이 띄운 프로세스까지)이 끝났고, 그 등록이 사라졌습니다. MSI는 종료 코드 0이고 Windows Installer도 설치 안 됨이라고 답해야 합니다.
+  - **다시 시작 필요**(MSI 3010·1641), **취소**(MSI 1602, 관리자 확인 거절), **실패**(그 밖의 MSI 오류, 실행하지 못함). 취소·실패는 등록이 나중에 사라져도 "제거됨"으로 바꾸지 않습니다.
+  - **확인하지 못함**: 그 밖 모두(등록이 남음, 끝났는지 모름 등). 제거 프로그램 창을 다 마친 뒤 **다시 확인**을 누르면 그때 빠졌던 증거(프로세스가 끝남, 등록이 사라짐)가 생겼을 때만 "제거됨"으로 바꿉니다.
+- 실행 전·후를 `%LOCALAPPDATA%\io.github.ow-wl.bium\uninstalls.jsonl`에 기록합니다(등록 값, 실행 파일, 설치 폴더 정보, 결과). 제거 중 앱이 꺼졌으면 다음 시작 때 "확인 필요"로 알립니다.
+
+### 남는 위험 (프로그램 제거)
+
+1. 제거 프로그램은 그 프로그램의 것입니다. 무엇을 지울지(다른 프로그램과 함께 쓰는 파일 포함)는 제거 프로그램이 정하고, 비움은 막거나 되돌리지 못합니다.
+2. "제거됨"은 비움이 실행한 제거 프로그램이 끝난 뒤 그 등록이 사라진 것을 본 것입니다. 등록만 지우고 파일을 남기는 제거 프로그램도 "제거됨"이 됩니다. 등록을 남기는 제거 프로그램은 "확인하지 못함"으로 남습니다.
+3. 시스템 전체 설치의 제거 프로그램은 첫 프로세스만 기다립니다. 자기 복사본을 띄우고 바로 끝나는 제거 프로그램(NSIS 등)은 처음에 "확인하지 못함"으로 보이고, 다 끝난 뒤 **다시 확인**으로 갱신됩니다(일회용 VM에서 확인한 동작).
+4. 확인과 실행 사이에 실행 파일이 바뀌는 틈은 줄였지만, 실행 API가 경로를 받으므로 없앤 것은 아닙니다.
+5. 대리 실행기(`rundll32` 등) 차단은 알려진 이름만 거릅니다.
+6. 앱 업데이트와 제거가 겹치지 않게 하는 것은 이 창의 보통 화면 흐름에서만 보장됩니다. 겹쳐서 비움이 꺼지더라도 제거 프로그램은 따로 계속 돌고, 다음 시작 때 "확인 필요"로 알립니다.
 
 ## 설치
 
@@ -169,9 +195,10 @@ npx tauri build --no-sign   # 설치 파일 빌드 (src-tauri/target/release/bun
 
 ## English summary
 
-Bium is a Windows disk cleaner built with Tauri 2, Rust, and React. **v0.6 adds duplicate cleanup; deletion (since v0.5) goes to the Recycle Bin only.** It scans a drive or folder and shows a treemap colored by file type above a size-sorted folder list, with progress, cancellation, a list of unreadable folders, and Korean/English UI. Click a folder in the treemap or the list to open it, and use **Show in File Explorer** to reveal the selected item. The **Cleanup suggestions** tab (v0.3) shows how much space temp folders, Downloads, and the Recycle Bin take, and lists the largest files, files not modified for a long time, and large files in temp folders, with caution labels for system and program locations. Nothing is selected or deleted automatically. It does not follow symlinks or junctions and does not download cloud-only files. The **Duplicate files** tab (v0.4) finds files with identical content (size, then a partial hash, then a full BLAKE3 hash), ignoring hard links.
+Bium is a Windows disk cleaner built with Tauri 2, Rust, and React. **v0.7 adds the installed-programs list and runs a program's own uninstaller; deletion (since v0.5) goes to the Recycle Bin only.** It scans a drive or folder and shows a treemap colored by file type above a size-sorted folder list, with progress, cancellation, a list of unreadable folders, and Korean/English UI. Click a folder in the treemap or the list to open it, and use **Show in File Explorer** to reveal the selected item. The **Cleanup suggestions** tab (v0.3) shows how much space temp folders, Downloads, and the Recycle Bin take, and lists the largest files, files not modified for a long time, and large files in temp folders, with caution labels for system and program locations. Nothing is selected or deleted automatically. It does not follow symlinks or junctions and does not download cloud-only files. The **Duplicate files** tab (v0.4) finds files with identical content (size, then a partial hash, then a full BLAKE3 hash), ignoring hard links.
 
 - Send to Recycle Bin (v0.5): check files in the folder list or the suggestion lists, review them in a confirmation dialog, and Bium moves them to the Recycle Bin with `ITransferSource::RecycleItem`. It never falls back to permanent deletion. Folders, links, system and program locations, sync folders (OneDrive etc.), non-local or removable drives, and files the Recycle Bin settings would delete permanently are blocked with a reason. Each file is rechecked right before the move and verified in the Recycle Bin afterwards; anything unexpected is reported as "needs check" and the batch stops. Files restored from the Recycle Bin reappear in Bium after the next scan (Bium does not watch folders). Every move is logged to `%LOCALAPPDATA%\io.github.ow-wl.bium\deletions.jsonl`. Remaining risks: a file swapped in the instant between the final check and the move can be recycled instead (detected and reported), and the API's keep-the-original-on-failure behavior is observed rather than documented (tested on a disposable VM before every release).
+- Uninstall programs (v0.7): the **Programs** view lists entries from the three Windows `Uninstall` registry locations (read-only, without updates and system components). Bium never deletes files or registry keys itself; it runs the program's registered uninstaller after a confirmation dialog that shows the full command. MSI products are uninstalled with Bium's own `msiexec /x {product code} /norestart` after checking the product is installed; other commands run only if the executable and arguments can be split by strict rules and the file is a plain local `.exe`, otherwise Bium opens Windows Settings → Installed apps. Per-user entries run with Bium's own rights (child processes are tracked with a Job Object); machine-wide entries use `ShellExecuteExW`, so UAC appears only for that uninstaller. Bium refuses to uninstall while running elevated, runs one uninstall at a time, and rechecks the registry entry and the executable (held open) right before launching. Results: **Removed** (the uninstaller finished and the registration is gone; for MSI also exit code 0 and not installed), **Restart required**, **Cancelled**, **Failed**, or **Not confirmed** — **Check again** upgrades only when the missing evidence appears. Everything is logged to `uninstalls.jsonl`. Tested on a disposable VM with real MSI and NSIS packages before every release. Remaining risks: the uninstaller decides what it deletes; "Removed" means the registration disappeared, not that every file is gone; machine-wide uninstallers that relaunch a copy of themselves show "Not confirmed" until you check again; the swap window between the final check and the launch is narrowed, not closed.
 - Duplicate cleanup (v0.6): in a duplicate group, pick the one file to keep, then check the copies to recycle. One group at a time; nothing is preselected, and the keeper can never be checked. The keeper must pass the same safety rules as a file to delete. Right before the move, Bium re-hashes the whole keeper and compares it with the group hash, holds it open so other programs cannot write or delete it, and checks that it is still in place before each move; any failure stops the batch. Recycled copies are removed from the duplicate results without a new search. Remaining risks: renaming the keeper's parent folder is only caught before the next move (Windows refused it in our tests while the keeper was open), only the main data stream is compared, and the copies to delete are checked by file ID and change time rather than re-read.
 
 - Install: download `Bium_<version>_x64-setup.exe` from Releases. It installs per user without admin rights. The installer is not code-signed, so SmartScreen may warn you: choose **More info** → **Run anyway**, or build from source.
