@@ -1447,7 +1447,11 @@ impl Rig {
     fn new(label: &str, view: View, steps: &[&str]) -> Self {
         let key = TestKey::new(label);
         let bin = tempfile::tempdir().unwrap();
-        let exe = bin.path().join("fake-remover.exe");
+        // 임시 폴더가 8.3 짧은 이름(예: GitHub 러너의 `C:\Users\RUNNER~1\...`)이면 제품의 실제 경로 검사가
+        // 막는다(의도된 동작). 그래서 실제 경로로 바꿔 등록한다.
+        let exe = crate::delete::policy::real_path(bin.path())
+            .expect("임시 폴더의 실제 경로")
+            .join("fake-remover.exe");
         std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
         let app_key = format!(r"{}\Uninstall\App", key.path);
         let mut command = format!(r#""{}" {FAKE} --exact --ignored -q"#, exe.display());
