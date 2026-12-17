@@ -305,6 +305,11 @@ impl TestKey {
         unsafe { RegCloseKey(key) };
     }
 
+    /// `<키>\<sub>`와 그 아래를 지운다.
+    fn remove(&self, sub: &str) {
+        delete_test_tree(&format!(r"{}\{sub}", self.path));
+    }
+
     fn source(&self, view: View, sub: &str) -> Source {
         Source {
             view,
@@ -1030,5 +1035,852 @@ fn this_pc_entries_can_be_prepared_without_running_anything() {
     assert!(
         !tally.keys().any(|k| k.contains("MsiCheckFailed")),
         "{tally:?}"
+    );
+}
+
+// ───────────── ③ 실행·대기·판정·기록 ─────────────
+
+use super::job::{self, RunError, UninstallEvent};
+use super::journal::{self as uninstall_journal, Journal};
+use super::outcome::{
+    Children, JobResult, MsiState, NotStartedReason, Observation, Outcome, RegState, Verdict,
+    judge, recheck,
+};
+use std::sync::Arc;
+
+fn seen(registry: RegState, msi: Option<MsiState>) -> Observation {
+    Observation { registry, msi }
+}
+
+fn exited(code: u32) -> JobResult {
+    JobResult::Exited {
+        code: Some(code),
+        children: Children::Finished,
+    }
+}
+
+fn exited_with(code: Option<u32>, children: Children) -> JobResult {
+    JobResult::Exited { code, children }
+}
+
+#[test]
+fn verdicts_follow_the_design_table() {
+    let gone = seen(RegState::Absent, None);
+    let here = seen(RegState::Present, None);
+    let not_started = JobResult::NotStarted {
+        reason: NotStartedReason::ExeChanged,
+        code: None,
+    };
+    // 일반 실행 파일: 종료 코드는 판정에 쓰지 않는다. 키가 사라져야 제거됨.
+    assert_eq!(judge(false, &exited(0), &gone), Verdict::Removed);
+    assert_eq!(judge(false, &exited(5), &gone), Verdict::Removed);
+    assert_eq!(judge(false, &exited(0), &here), Verdict::NotConfirmed);
+    assert_eq!(
+        judge(false, &exited(0), &seen(RegState::Changed, None)),
+        Verdict::NotConfirmed
+    );
+    assert_eq!(
+        judge(false, &exited(0), &seen(RegState::Unknown, None)),
+        Verdict::NotConfirmed,
+        "읽기 오류는 없음으로 치지 않는다"
+    );
+    // 호출하지 못함·UAC 거절은 키가 사라져도 덮지 않는다.
+    assert_eq!(judge(false, &not_started, &gone), Verdict::Failed);
+    assert_eq!(
+        judge(false, &JobResult::ElevationDeclined, &gone),
+        Verdict::Cancelled
+    );
+    // 끝났는지 모르거나 추적 범위가 끝나지 않았으면 확정하지 않는다.
+    for unsure in [
+        JobResult::NoHandle,
+        JobResult::WaitFailed,
+        exited_with(Some(0), Children::NotWaited),
+        exited_with(Some(0), Children::Unknown),
+    ] {
+        assert_eq!(judge(false, &unsure, &gone), Verdict::NotConfirmed);
+    }
+
+    // MSI: 종료 코드와 제품 상태를 함께 본다.
+    let msi_gone = seen(RegState::Absent, Some(MsiState::NotInstalled));
+    assert_eq!(judge(true, &exited(0), &msi_gone), Verdict::Removed);
+    assert_eq!(
+        judge(
+            true,
+            &exited(0),
+            &seen(RegState::Absent, Some(MsiState::Installed))
+        ),
+        Verdict::NotConfirmed
+    );
+    assert_eq!(
+        judge(
+            true,
+            &exited(0),
+            &seen(RegState::Absent, Some(MsiState::Unknown))
+        ),
+        Verdict::NotConfirmed
+    );
+    assert_eq!(
+        judge(true, &exited(3010), &msi_gone),
+        Verdict::RebootPending
+    );
+    assert_eq!(
+        judge(true, &exited(1641), &msi_gone),
+        Verdict::RebootPending
+    );
+    assert_eq!(judge(true, &exited(1602), &msi_gone), Verdict::Cancelled);
+    assert_eq!(judge(true, &exited(1618), &msi_gone), Verdict::Failed);
+    assert_eq!(judge(true, &exited(1603), &msi_gone), Verdict::Failed);
+    assert_eq!(
+        judge(true, &exited_with(None, Children::Finished), &msi_gone),
+        Verdict::NotConfirmed
+    );
+    // 자식을 끝까지 기다리지 않았어도 이미 얻은 MSI 종료 코드는 판정에 쓴다.
+    for children in [Children::NotWaited, Children::Unknown] {
+        let code = |c| exited_with(Some(c), children);
+        assert_eq!(judge(true, &code(1602), &msi_gone), Verdict::Cancelled);
+        assert_eq!(judge(true, &code(3010), &msi_gone), Verdict::RebootPending);
+        assert_eq!(judge(true, &code(1618), &msi_gone), Verdict::Failed);
+        assert_eq!(judge(true, &code(0), &msi_gone), Verdict::NotConfirmed);
+    }
+}
+
+#[test]
+fn recheck_only_promotes_with_the_missing_evidence() {
+    let gone = seen(RegState::Absent, None);
+    let here = seen(RegState::Present, None);
+    let done = Children::Finished;
+    // 취소·실패·다시 시작 필요·제거됨은 바꾸지 않는다.
+    assert_eq!(
+        recheck(
+            Verdict::Cancelled,
+            false,
+            &JobResult::ElevationDeclined,
+            done,
+            &gone
+        ),
+        Verdict::Cancelled
+    );
+    assert_eq!(
+        recheck(Verdict::Failed, true, &exited(1603), done, &gone),
+        Verdict::Failed
+    );
+    let msi_gone = seen(RegState::Absent, Some(MsiState::NotInstalled));
+    assert_eq!(
+        recheck(Verdict::RebootPending, true, &exited(3010), done, &msi_gone),
+        Verdict::RebootPending,
+        "다시 시작이 빠진 증거다"
+    );
+    assert_eq!(
+        recheck(Verdict::Removed, false, &exited(0), done, &here),
+        Verdict::Removed
+    );
+    // 확인 필요 → 프로세스가 끝난 것을 봤고 등록이 사라졌으면 제거됨.
+    assert_eq!(
+        recheck(Verdict::NotConfirmed, false, &exited(0), done, &here),
+        Verdict::NotConfirmed
+    );
+    assert_eq!(
+        recheck(Verdict::NotConfirmed, false, &exited(0), done, &gone),
+        Verdict::Removed
+    );
+    // 기다리지 않았던 자식은 지금 끝났을 때만.
+    let not_waited = exited_with(Some(0), Children::NotWaited);
+    assert_eq!(
+        recheck(
+            Verdict::NotConfirmed,
+            false,
+            &not_waited,
+            Children::NotWaited,
+            &gone
+        ),
+        Verdict::NotConfirmed
+    );
+    assert_eq!(
+        recheck(
+            Verdict::NotConfirmed,
+            false,
+            &not_waited,
+            Children::Finished,
+            &gone
+        ),
+        Verdict::Removed
+    );
+    // 프로세스가 끝난 것을 보지 못한 결과는 클릭만으로 올리지 않는다.
+    for unseen in [JobResult::NoHandle, JobResult::WaitFailed] {
+        assert_eq!(
+            recheck(Verdict::NotConfirmed, false, &unseen, done, &gone),
+            Verdict::NotConfirmed
+        );
+    }
+    assert_eq!(
+        recheck(
+            Verdict::NotConfirmed,
+            true,
+            &exited_with(None, done),
+            done,
+            &msi_gone
+        ),
+        Verdict::NotConfirmed,
+        "MSI 종료 코드를 모르면 올리지 않는다"
+    );
+    // MSI는 제품도 설치 안 됨이어야 한다.
+    assert_eq!(
+        recheck(
+            Verdict::NotConfirmed,
+            true,
+            &exited(0),
+            done,
+            &seen(RegState::Absent, Some(MsiState::Installed))
+        ),
+        Verdict::NotConfirmed
+    );
+    assert_eq!(
+        recheck(Verdict::NotConfirmed, true, &exited(0), done, &msi_gone),
+        Verdict::Removed
+    );
+}
+
+#[test]
+fn outcomes_serialize_for_the_screen() {
+    let outcome = Outcome {
+        verdict: Verdict::NotConfirmed,
+        result: exited_with(Some(0), Children::NotWaited),
+        observation: seen(RegState::Present, None),
+    };
+    assert_eq!(
+        serde_json::to_value(outcome).unwrap(),
+        serde_json::json!({
+            "verdict": "notConfirmed",
+            "result": { "kind": "exited", "code": 0, "children": "notWaited" },
+            "observation": { "registry": "present" },
+        })
+    );
+    let not_started = JobResult::NotStarted {
+        reason: NotStartedReason::ElevationRequired,
+        code: Some(740),
+    };
+    assert_eq!(
+        serde_json::to_value(not_started).unwrap(),
+        serde_json::json!({ "kind": "notStarted", "reason": "elevationRequired", "code": 740 })
+    );
+    assert_eq!(
+        serde_json::to_value(RunError::JournalBusy).unwrap(),
+        serde_json::json!({ "kind": "journalBusy" })
+    );
+}
+
+fn log_lines(dir: &Path) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(dir.join(uninstall_journal::LOG_FILE)).unwrap_or_default();
+    text.lines()
+        .map(|line| serde_json::from_str(line).expect("한 줄에 JSON 하나"))
+        .collect()
+}
+
+fn phases(lines: &[serde_json::Value]) -> Vec<&str> {
+    lines.iter().map(|l| l["phase"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn the_journal_marks_jobs_without_a_verdict_as_interrupted() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = std::cell::Cell::new(0);
+    let mut observe = |_: &serde_json::Value| -> &'static str {
+        calls.set(calls.get() + 1);
+        "absent"
+    };
+    {
+        let (mut journal, recovered) = Journal::open(dir.path(), &mut observe).unwrap();
+        assert_eq!(recovered, 0);
+        // 호출 전에 꺼짐: invoked 없음.
+        journal
+            .intent("a", serde_json::json!({ "view": "hkcu", "keyName": "A" }))
+            .unwrap();
+        // 호출 뒤 판정 전에 꺼짐.
+        journal
+            .intent("b", serde_json::json!({ "view": "hkcu", "keyName": "B" }))
+            .unwrap();
+        journal
+            .invoked("b", true, serde_json::json!({ "pid": 1 }))
+            .unwrap();
+        // 호출하지 않음(started:false) 뒤 판정 전에 꺼짐.
+        journal.intent("c", serde_json::json!({})).unwrap();
+        journal.invoked("c", false, serde_json::json!({})).unwrap();
+        // 끝까지 간 작업.
+        journal.intent("d", serde_json::json!({})).unwrap();
+        journal.invoked("d", true, serde_json::json!({})).unwrap();
+        journal
+            .observed("d", serde_json::json!({ "verdict": "removed" }))
+            .unwrap();
+        // 판정이 빠진 observed는 끝남으로 치지 않는다.
+        journal.intent("e", serde_json::json!({})).unwrap();
+        journal.observed("e", serde_json::json!({})).unwrap();
+        // 다른 비움 창은 잠금 때문에 열지 못한다.
+        let mut never = |_: &serde_json::Value| -> &'static str { unreachable!() };
+        assert!(matches!(
+            Journal::open(dir.path(), &mut never),
+            Err(uninstall_journal::OpenError::Busy)
+        ));
+    }
+    let (_, recovered) = Journal::open(dir.path(), &mut observe).unwrap();
+    assert_eq!(recovered, 4, "a, b, c, e");
+    assert_eq!(calls.get(), 1, "호출한 작업(b)만 등록을 다시 본다");
+    let lines = log_lines(dir.path());
+    let interrupted: Vec<_> = lines
+        .iter()
+        .filter(|l| l["phase"] == "interrupted")
+        .collect();
+    let jobs: Vec<_> = interrupted
+        .iter()
+        .map(|l| l["job"].as_str().unwrap())
+        .collect();
+    assert_eq!(jobs, ["a", "b", "c", "e"]);
+    assert_eq!(interrupted[0]["invokedStarted"], serde_json::Value::Null);
+    assert!(interrupted[0].get("registry").is_none());
+    assert_eq!(interrupted[1]["invokedStarted"], true);
+    assert_eq!(interrupted[1]["registry"], "absent");
+    assert_eq!(interrupted[2]["invokedStarted"], false);
+    // 한 번 붙이면 다시 붙이지 않는다(중단된 작업을 다시 실행하거나 판정을 올리지 않는다).
+    let mut quiet = |_: &serde_json::Value| -> &'static str { "present" };
+    let (_, again) = Journal::open(dir.path(), &mut quiet).unwrap();
+    assert_eq!(again, 0);
+}
+
+#[test]
+fn the_journal_repairs_a_cut_tail_and_refuses_odd_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join(uninstall_journal::LOG_FILE);
+    std::fs::write(
+        &log,
+        "{\"phase\":\"intent\",\"job\":\"x\"}\n{\"phase\":\"inv",
+    )
+    .unwrap();
+    let mut observe = |_: &serde_json::Value| -> &'static str { "unknown" };
+    let (_, recovered) = Journal::open(dir.path(), &mut observe).unwrap();
+    assert_eq!(recovered, 1, "끊긴 줄을 잘라 낸 뒤 x는 판정이 없다");
+    let lines = log_lines(dir.path());
+    assert_eq!(phases(&lines), ["intent", "repaired", "interrupted"]);
+    assert_eq!(lines[1]["removedBytes"], 13);
+
+    // 기록 이름이 폴더면 열지 않는다.
+    let odd = tempfile::tempdir().unwrap();
+    std::fs::create_dir(odd.path().join(uninstall_journal::LOG_FILE)).unwrap();
+    std::fs::write(odd.path().join("x"), "").unwrap();
+    assert!(matches!(
+        Journal::open(odd.path(), &mut observe),
+        Err(uninstall_journal::OpenError::Io { recovered: 0 })
+    ));
+}
+
+/// 레지스트리 키 하나를 지운다(테스트 전용 접두사만).
+#[cfg(windows)]
+fn delete_test_tree(path: &str) {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
+    TestKey::guard(path);
+    let wide = TestKey::wide(path);
+    // SAFETY: 0으로 끝나는 테스트 전용 키 이름(위에서 접두사를 확인).
+    unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide.as_ptr()) };
+}
+
+const FAKE: &str = "programs::tests::fake_uninstaller";
+
+/// 제거 실행 테스트가 띄우는 **가짜 제거 프로그램**(설계 7장 2층). 테스트 실행 파일을 복사해
+/// `<복사본> programs::tests::fake_uninstaller --exact --ignored -q bium-fake:...`로 실행하면 이 함수만 돈다.
+/// `bium-fake:` 인수를 차례로 처리한다.
+///
+/// - `sleep=<ms>`: 기다린다.
+/// - `delete=<키>`: 테스트 전용 키(`HKCU\Software\BiumTest\...`)만 지운다.
+/// - `spawn`: 남은 인수를 가진 자식(같은 가짜 제거 프로그램)을 띄우고 바로 끝난다.
+/// - `exit=<코드>`: 그 코드로 끝난다.
+///
+/// 인수가 없으면(사람이 `--ignored`로 돌렸을 때) 아무것도 하지 않는다.
+#[cfg(windows)]
+#[test]
+#[ignore = "제거 실행 테스트가 띄우는 가짜 제거 프로그램이다. 직접 실행하지 않는다"]
+fn fake_uninstaller() {
+    let steps: Vec<String> = std::env::args()
+        .filter(|a| a.starts_with("bium-fake:"))
+        .collect();
+    for (i, step) in steps.iter().enumerate() {
+        let step = step.trim_start_matches("bium-fake:");
+        let (name, value) = step.split_once('=').unwrap_or((step, ""));
+        match name {
+            "sleep" => std::thread::sleep(std::time::Duration::from_millis(value.parse().unwrap())),
+            // 이 테스트가 등록한 키(`...\Uninstall\App`)만 지운다.
+            "delete" => {
+                assert!(
+                    value.ends_with(r"\Uninstall\App"),
+                    "등록 키가 아니다: {value}"
+                );
+                delete_test_tree(value)
+            }
+            "spawn" => {
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([FAKE, "--exact", "--ignored", "-q"])
+                    .args(&steps[i + 1..])
+                    .spawn()
+                    .expect("자식 띄우기");
+                std::process::exit(0);
+            }
+            "exit" => std::process::exit(value.parse().unwrap()),
+            other => panic!("모르는 동작: {other}"),
+        }
+    }
+}
+
+/// 가짜 제거 프로그램 하나를 테스트 키에 등록하고 확인 창까지(토큰 발급) 진행한다.
+#[cfg(windows)]
+struct Rig {
+    key: TestKey,
+    /// 가짜 제거 프로그램 복사본이 있는 폴더.
+    bin: tempfile::TempDir,
+    exe: PathBuf,
+    /// 제거 기록 폴더.
+    log: tempfile::TempDir,
+    sources: Vec<Source>,
+    service: Arc<ProgramService>,
+    app_key: String,
+}
+
+#[cfg(windows)]
+impl Rig {
+    /// `steps`의 `{key}`는 등록 키 경로로 바꾼다.
+    fn new(label: &str, view: View, steps: &[&str]) -> Self {
+        let key = TestKey::new(label);
+        let bin = tempfile::tempdir().unwrap();
+        let exe = bin.path().join("fake-remover.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let app_key = format!(r"{}\Uninstall\App", key.path);
+        let mut command = format!(r#""{}" {FAKE} --exact --ignored -q"#, exe.display());
+        for step in steps {
+            command.push_str(" bium-fake:");
+            command.push_str(&step.replace("{key}", &app_key));
+        }
+        key.set(
+            r"Uninstall\App",
+            &[
+                ("DisplayName", sz("App")),
+                ("UninstallString", sz(&command)),
+            ],
+        );
+        let sources = vec![key.source(view, "Uninstall")];
+        let service = Arc::new(ProgramService::default());
+        let list = service.list(&sources, None, false);
+        assert_eq!(list.items.len(), 1);
+        Rig {
+            key,
+            bin,
+            exe,
+            log: tempfile::tempdir().unwrap(),
+            sources,
+            service,
+            app_key,
+        }
+    }
+
+    fn token(&self) -> String {
+        plan_token(
+            self.service
+                .prepare(1, 0, "main", &plan::SystemProbe, None, false),
+        )
+    }
+
+    fn begin(&self, token: &str) -> Result<job::Ticket, RunError> {
+        job::begin(&self.service, token, "main", false)
+    }
+
+    fn prepare(&self, ticket: &job::Ticket) -> Result<Journal, RunError> {
+        job::prepare(
+            ticket,
+            self.log.path(),
+            &plan::SystemProbe,
+            None,
+            &self.sources,
+        )
+    }
+
+    /// 토큰 발급부터 판정까지 한 번에. 알림도 모아 돌려준다.
+    fn run(&self) -> (Outcome, Vec<UninstallEvent>) {
+        let ticket = self.begin(&self.token()).expect("슬롯");
+        let journal = self.prepare(&ticket).expect("기록");
+        let mut events = Vec::new();
+        let outcome = job::run(ticket, journal, &plan::SystemProbe, |e| events.push(e));
+        (outcome, events)
+    }
+
+    fn registered(&self) -> bool {
+        matches!(
+            registry::read_key(&self.sources[0], OsStr::new("App")),
+            registry::KeyRead::Present(_)
+        )
+    }
+
+    fn lines(&self) -> Vec<serde_json::Value> {
+        log_lines(self.log.path())
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn an_uninstaller_that_removes_its_key_is_removed() {
+    let rig = Rig::new("run-removed", View::Hkcu, &["delete={key}"]);
+    let (outcome, events) = rig.run();
+    assert_eq!(outcome.verdict, Verdict::Removed);
+    assert_eq!(outcome.result, exited(0));
+    assert_eq!(outcome.observation.registry, RegState::Absent);
+    assert!(!rig.registered());
+    assert!(matches!(events[0], UninstallEvent::Started { .. }));
+    assert!(matches!(events.last(), Some(UninstallEvent::Done { .. })));
+    assert!(!rig.service.is_running(), "판정을 기록하면 슬롯을 놓는다");
+
+    // 기록: 호출 전 intent(등록 원문·실행 파일·설치 폴더 증거) → invoked(PID) → observed(판정).
+    let lines = rig.lines();
+    assert_eq!(phases(&lines), ["intent", "invoked", "observed"]);
+    let intent = &lines[0];
+    assert_eq!(intent["view"], "hkcu");
+    assert_eq!(intent["keyName"], "App");
+    assert_eq!(intent["launch"], "currentUser");
+    assert_eq!(intent["exe"], rig.exe.to_string_lossy().as_ref());
+    assert!(
+        intent["values"]["uninstallString"]
+            .as_str()
+            .unwrap()
+            .contains(FAKE)
+    );
+    assert_eq!(intent["installFolder"]["status"], "empty");
+    assert!(intent["exeFileId"].is_string());
+    assert!(intent["sid"].is_string(), "HKCU 등록은 SID를 남긴다");
+    assert_eq!(lines[1]["started"], true);
+    assert!(lines[1]["pid"].as_u64().is_some());
+    assert_eq!(
+        lines[1]["tracksChildren"], true,
+        "작업 개체를 만들고 넣었다"
+    );
+    assert_eq!(lines[2]["verdict"], "removed");
+    assert_eq!(lines[2]["registry"], "absent");
+    assert_eq!(lines[2]["recheck"], false);
+    let job = lines[0]["job"].as_str().unwrap();
+    assert!(lines.iter().all(|l| l["job"] == job));
+}
+
+/// 제거 프로그램이 자식을 띄우고 먼저 끝나도(NSIS·Inno의 임시 복사본처럼) 작업 개체로 자식까지 기다린다.
+#[cfg(windows)]
+#[test]
+fn the_job_object_waits_for_spawned_children() {
+    let rig = Rig::new(
+        "run-child",
+        View::Hkcu,
+        &["spawn", "sleep=1500", "delete={key}"],
+    );
+    let (outcome, events) = rig.run();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, UninstallEvent::ChildrenRunning { .. })),
+        "첫 프로세스가 끝난 뒤 자식이 남아 있다고 알린다: {events:?}"
+    );
+    assert_eq!(
+        outcome.verdict,
+        Verdict::Removed,
+        "자식이 키를 지울 때까지 기다렸다"
+    );
+    assert_eq!(outcome.result, exited(0));
+}
+
+/// 기다리지 않고 확인하면 제거 프로그램은 그대로 두고 "확인 필요"로 끝난다.
+#[cfg(windows)]
+#[test]
+fn stop_waiting_leaves_the_result_unconfirmed() {
+    let rig = Rig::new(
+        "run-stop",
+        View::Hkcu,
+        &["spawn", "sleep=2000", "delete={key}"],
+    );
+    let ticket = rig.begin(&rig.token()).unwrap();
+    let journal = rig.prepare(&ticket).unwrap();
+    let service = Arc::clone(&rig.service);
+    let mut job_id = String::new();
+    let outcome = job::run(ticket, journal, &plan::SystemProbe, |event| match event {
+        UninstallEvent::Started { job } => job_id = job,
+        UninstallEvent::ChildrenRunning { job } => {
+            assert_eq!(job, job_id);
+            assert!(
+                !job::stop_waiting(&service, "other"),
+                "다른 작업은 멈추지 않는다"
+            );
+            assert!(job::stop_waiting(&service, &job));
+        }
+        UninstallEvent::Done { .. } => {}
+    });
+    assert_eq!(outcome.result, exited_with(Some(0), Children::NotWaited));
+    assert_eq!(outcome.verdict, Verdict::NotConfirmed);
+    // 자식이 키를 지우고 끝난 뒤 다시 확인하면, 남겨 둔 작업 개체로 자식이 끝난 것을 보고 제거됨으로 바꾼다.
+    std::thread::sleep(std::time::Duration::from_millis(3000));
+    let after = job::recheck(
+        &rig.service,
+        &job_id,
+        rig.log.path(),
+        &plan::SystemProbe,
+        &rig.sources,
+    )
+    .unwrap();
+    assert_eq!(after.verdict, Verdict::Removed);
+    let last = rig.lines().pop().unwrap();
+    assert_eq!(last["childrenNow"], "finished");
+}
+
+/// 키가 남으면 "확인 필요". 나중에 사라지면 "다시 확인"이 제거됨으로 바꾸고, 볼 때마다 기록에 한 줄 남긴다.
+#[cfg(windows)]
+#[test]
+fn a_key_left_behind_is_unconfirmed_until_rechecked() {
+    let rig = Rig::new("run-left", View::Hkcu, &["exit=7"]);
+    let (outcome, _) = rig.run();
+    assert_eq!(outcome.result, exited(7));
+    assert_eq!(
+        outcome.verdict,
+        Verdict::NotConfirmed,
+        "종료 코드는 판정에 쓰지 않는다"
+    );
+    let job = rig.lines()[0]["job"].as_str().unwrap().to_string();
+    let again = || {
+        job::recheck(
+            &rig.service,
+            &job,
+            rig.log.path(),
+            &plan::SystemProbe,
+            &rig.sources,
+        )
+    };
+    assert_eq!(again().unwrap().verdict, Verdict::NotConfirmed);
+    assert!(rig.service.reserve_update());
+    assert_eq!(
+        again().err(),
+        Some(RunError::Busy),
+        "업데이트 설치와 겹치지 않는다"
+    );
+    rig.service.release_update();
+    assert_eq!(
+        job::recheck(
+            &rig.service,
+            "other",
+            rig.log.path(),
+            &plan::SystemProbe,
+            &rig.sources
+        ),
+        Err(RunError::Stale)
+    );
+    rig.key.remove(r"Uninstall\App");
+    let after = again().unwrap();
+    assert_eq!(after.verdict, Verdict::Removed);
+    assert_eq!(after.result, exited(7), "작업 결과는 바뀌지 않는다");
+    let lines = rig.lines();
+    assert_eq!(
+        phases(&lines),
+        ["intent", "invoked", "observed", "observed", "observed"]
+    );
+    assert_eq!(lines[3]["recheck"], true);
+    assert_eq!(lines[4]["verdict"], "removed");
+}
+
+/// HKLM 등록은 셸 실행(`ShellExecuteExW`, 동사 open)으로 실행한다. 테스트는 HKCU 아래 테스트 키를 HKLM 뷰로 읽는다.
+#[cfg(windows)]
+#[test]
+fn machine_registrations_launch_through_the_shell() {
+    let rig = Rig::new("run-shell", View::Hklm64, &["delete={key}"]);
+    let (outcome, _) = rig.run();
+    assert_eq!(outcome.verdict, Verdict::Removed);
+    assert_eq!(outcome.result, exited(0));
+    let lines = rig.lines();
+    assert_eq!(lines[0]["launch"], "shell");
+    assert_eq!(
+        lines[1]["tracksChildren"], false,
+        "셸 실행은 받은 핸들만 기다린다"
+    );
+    assert_eq!(lines[0]["sid"], serde_json::Value::Null);
+}
+
+/// 확인 창 뒤 실행 파일이 바뀌면 실행하지 않는다: 준비 전이면 다시 불러오게, intent 뒤 호출 직전이면 `failed`.
+#[cfg(windows)]
+#[test]
+fn a_changed_uninstaller_is_not_run() {
+    use std::io::Write;
+    let touch = |exe: &Path| {
+        let mut file = std::fs::OpenOptions::new().append(true).open(exe).unwrap();
+        file.write_all(b"x").unwrap();
+    };
+    // 확인 창과 실행 사이.
+    let rig = Rig::new("run-changed", View::Hkcu, &["delete={key}"]);
+    let token = rig.token();
+    touch(&rig.exe);
+    let ticket = rig.begin(&token).unwrap();
+    assert_eq!(rig.prepare(&ticket).err(), Some(RunError::Stale));
+    drop(ticket);
+    assert!(rig.lines().is_empty(), "intent도 쓰지 않았다");
+
+    // intent를 쓴 뒤 호출 직전.
+    let ticket = rig.begin(&rig.token()).unwrap();
+    let journal = rig.prepare(&ticket).unwrap();
+    touch(&rig.exe);
+    let outcome = job::run(ticket, journal, &plan::SystemProbe, |_| {});
+    assert_eq!(
+        outcome.result,
+        JobResult::NotStarted {
+            reason: NotStartedReason::ExeChanged,
+            code: None
+        }
+    );
+    assert_eq!(outcome.verdict, Verdict::Failed);
+    assert!(rig.registered(), "실행하지 않았다");
+    let lines = rig.lines();
+    assert_eq!(phases(&lines), ["intent", "invoked", "observed"]);
+    assert_eq!(lines[1]["started"], false);
+    assert_eq!(lines[2]["verdict"], "failed");
+}
+
+/// 기록을 쓸 수 없으면 실행하지 않는다(설계 2.3-2).
+#[cfg(windows)]
+#[test]
+fn nothing_runs_without_a_journal() {
+    let rig = Rig::new("run-nolog", View::Hkcu, &["delete={key}"]);
+    let ticket = rig.begin(&rig.token()).unwrap();
+    let file = rig.log.path().join("not-a-folder");
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(
+        job::prepare(&ticket, &file, &plan::SystemProbe, None, &rig.sources).err(),
+        Some(RunError::Failed)
+    );
+    drop(ticket);
+    assert!(rig.registered());
+    assert!(!rig.service.is_running());
+    let _ = &rig.bin;
+    let _ = &rig.app_key;
+}
+
+/// 슬롯: 한 번에 하나, 업데이트 설치와 겹치지 않음, 관리자 권한이면 거절, 토큰은 한 번만.
+#[cfg(windows)]
+#[test]
+fn one_job_at_a_time_and_never_during_an_update() {
+    let rig = Rig::new("run-slot", View::Hkcu, &["delete={key}"]);
+    assert_eq!(
+        job::begin(&rig.service, &rig.token(), "main", true).err(),
+        Some(RunError::Elevated)
+    );
+    assert_eq!(rig.begin("wrong").err(), Some(RunError::Stale));
+    assert!(!rig.service.is_running(), "실패하면 슬롯을 놓는다");
+
+    assert!(
+        !rig.service.hold_close(),
+        "제거 중이 아니면 닫기를 멈추지 않는다"
+    );
+    let token = rig.token();
+    let ticket = rig.begin(&token).unwrap();
+    assert!(rig.service.is_running());
+    assert!(
+        rig.service.hold_close(),
+        "제거 중 첫 닫기는 멈추고 안내한다"
+    );
+    assert!(!rig.service.hold_close(), "두 번째 닫기는 닫힌다");
+    assert_eq!(rig.begin(&rig.token()).err(), Some(RunError::Busy));
+    assert!(
+        !rig.service.reserve_update(),
+        "제거 중에는 업데이트를 미룬다"
+    );
+    drop(ticket);
+    assert!(!rig.service.is_running());
+    assert_eq!(
+        rig.begin(&token).err(),
+        Some(RunError::Stale),
+        "토큰은 한 번만"
+    );
+
+    assert!(rig.service.reserve_update());
+    assert_eq!(rig.begin(&rig.token()).err(), Some(RunError::Busy));
+    rig.service.release_update();
+    assert!(rig.begin(&rig.token()).is_ok());
+}
+
+/// `intent`를 디스크에 쓰지 못하면 실행하지 않는다(설계 2.3-2).
+#[cfg(windows)]
+#[test]
+fn nothing_runs_when_the_intent_cannot_be_written() {
+    let rig = Rig::new("run-nointent", View::Hkcu, &["delete={key}"]);
+    let ticket = rig.begin(&rig.token()).unwrap();
+    uninstall_journal::fail_writes_after(Some(0));
+    let prepared = rig.prepare(&ticket);
+    uninstall_journal::fail_writes_after(None);
+    assert_eq!(prepared.err(), Some(RunError::Failed));
+    drop(ticket);
+    assert!(rig.registered(), "실행하지 않았다");
+    assert!(rig.lines().is_empty());
+    assert!(!rig.service.is_running());
+}
+
+/// 실행 뒤 기록을 쓰지 못하면 화면에 알리고, 다시 확인하지 않으며, 다음 시작 때 "중단됨"으로 남는다.
+#[cfg(windows)]
+#[test]
+fn a_log_failure_after_launch_is_reported() {
+    let rig = Rig::new("run-logfail", View::Hkcu, &["delete={key}"]);
+    let ticket = rig.begin(&rig.token()).unwrap();
+    let journal = rig.prepare(&ticket).unwrap();
+    // intent는 이미 썼다. invoked부터 실패.
+    uninstall_journal::fail_writes_after(Some(0));
+    let mut done = None;
+    let outcome = job::run(ticket, journal, &plan::SystemProbe, |event| {
+        if let UninstallEvent::Done {
+            job, log_failed, ..
+        } = event
+        {
+            done = Some((job, log_failed));
+        }
+    });
+    uninstall_journal::fail_writes_after(None);
+    let (job_id, log_failed) = done.expect("끝 알림");
+    assert!(log_failed);
+    assert_eq!(outcome.verdict, Verdict::Removed, "판정 자체는 한다");
+    assert_eq!(
+        job::recheck(
+            &rig.service,
+            &job_id,
+            rig.log.path(),
+            &plan::SystemProbe,
+            &rig.sources
+        )
+        .err(),
+        Some(RunError::Failed),
+        "기록이 온전하지 않은 작업은 다시 확인하지 않는다"
+    );
+    // 다른 명령(예: 뒤에서 실패한 실행 준비)이 기록을 열며 붙인 "중단됨"도 시작 안내가 가져간다.
+    drop(job::open_journal(&rig.service, rig.log.path(), &rig.sources).unwrap());
+    let status = job::log_status(&rig.service, rig.log.path(), &rig.sources);
+    assert_eq!(status, job::LogStatus::Ready { recovered: 1 });
+    assert_eq!(
+        job::log_status(&rig.service, rig.log.path(), &rig.sources),
+        job::LogStatus::Ready { recovered: 0 },
+        "한 번 알린 수는 다시 알리지 않는다"
+    );
+    let lines = rig.lines();
+    assert_eq!(phases(&lines), ["intent", "interrupted"]);
+}
+
+/// 복구 중 일부 `interrupted`만 쓰고 실패해도, 이미 쓴 것은 알림 수에 들어간다(다음 열기는 다시 세지 않는다).
+#[test]
+fn recovered_count_survives_a_partial_recovery_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut never = |_: &serde_json::Value| -> &'static str {
+        unreachable!("호출 전 작업은 관찰하지 않는다")
+    };
+    {
+        let (mut journal, _) = Journal::open(dir.path(), &mut never).unwrap();
+        journal.intent("a", serde_json::json!({})).unwrap();
+        journal.intent("b", serde_json::json!({})).unwrap();
+    }
+    let service = ProgramService::default();
+    uninstall_journal::fail_writes_after(Some(1));
+    let opened = job::open_journal(&service, dir.path(), &[]);
+    uninstall_journal::fail_writes_after(None);
+    assert_eq!(opened.err(), Some(RunError::Failed));
+    assert_eq!(
+        job::log_status(&service, dir.path(), &[]),
+        job::LogStatus::Ready { recovered: 2 },
+        "실패 전에 쓴 1개 + 이번에 쓴 1개"
     );
 }

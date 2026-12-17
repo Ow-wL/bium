@@ -26,6 +26,7 @@ export const en = {
     downloading: "Downloading {{version}}…",
     scanRunning: "You can update after the scan finishes. Bium closes briefly while updating.",
     waitingDelete: "{{version}} is downloaded. It will install when moving files to the Recycle Bin finishes.",
+    waitingUninstall: "{{version}} is downloaded. It will install when the running uninstaller finishes.",
     installing: "Starting the installer. Bium will close and reopen.",
     failed: "The update failed. Try again, or download the installer from GitHub Releases.",
     retry: "Try again",
@@ -564,6 +565,55 @@ export const en = {
       stale: "This program's registration changed after the list was loaded. Reload the list.",
       reload: "Reload",
       failed: "Could not prepare the uninstall.",
+    },
+    run: {
+      starting: "Writing the uninstall log and starting…",
+      running: "The uninstaller of {{name}} is running… Continue in the uninstaller window.",
+      children:
+        "Other processes started by the uninstaller are still running. If you have finished every uninstaller window, you can check without waiting (the uninstaller is not stopped).",
+      stopWaiting: "Check without waiting",
+      closeNotice:
+        "The uninstaller keeps running on its own. If you close now, the result will be marked \"needs review\" at the next start. Pressing close again also closes Bium.",
+      stale: "This program's registration or uninstaller file changed after the confirmation, so nothing was run. Reload the list.",
+      errors: {
+        busy: "Another uninstall or an update installation is in progress, so nothing was run.",
+        journalBusy: "Another Bium window is uninstalling, so nothing was run.",
+        failed: "Could not open or write the uninstall log, so nothing was run.",
+      },
+    },
+    result: {
+      removed: "The registration of {{name}} is gone. It looks uninstalled.",
+      rebootPending: "Windows must restart to finish uninstalling {{name}}. After restarting, check the program list.",
+      cancelled: "The uninstall was cancelled.",
+      elevationDeclined: "The administrator prompt (UAC) was declined, so the uninstaller did not run.",
+      notStarted: {
+        exeChanged: "The uninstaller file changed after the confirmation, so it was not run. Reload the list and try again.",
+        exeCheckFailed: "Could not check the uninstaller file again right before running it, so it was not run (another program may be writing it).",
+        elevationRequired:
+          "This uninstaller needs administrator rights. The program is registered for your account only, so Bium does not raise rights to run it. Uninstall it from Windows Settings.",
+        launchFailed: "Could not start the uninstaller (error {{code}}).",
+      },
+      msiBusy: "Windows Installer failed because another installation or uninstall is in progress. Try again when it finishes.",
+      msiFailed: "Windows Installer ended with error code {{code}}. The program was not uninstalled.",
+      unknownEnd: "Could not confirm that the uninstaller finished.",
+      msiUnknown: "The registration is gone, but Windows Installer could not report the product state.",
+      childrenLeft: "Checked before the processes started by the uninstaller finished. Check again when they have all finished.",
+      present: "The uninstaller finished, but the registration is still there, so the removal could not be confirmed.",
+      changed: "The uninstaller finished, but the registration changed (it may have been a repair or update).",
+      unknown: "The uninstaller finished, but the registration could not be read, so the removal could not be confirmed.",
+      msiStillInstalled: "The registration key is gone, but Windows Installer still lists the product as installed.",
+      recheckHint: "If you have finished every uninstaller window, press \"Check again\".",
+      exitCode: "Uninstaller exit code: {{code}} (logged only, not used for the result)",
+      recheck: "Check again",
+      recheckFailed: "Could not check again.",
+      logFailed: "Could not write the result of this uninstall to the log. It may be marked \"needs review\" at the next start.",
+    },
+    log: {
+      recovered:
+        "{{n}} uninstall(s) could not be confirmed because the app closed during them (needs review). Check whether they are still in the program list.",
+      failed: "Could not open the uninstall log.",
+      open: "Open log",
+      openFailed: "Could not open the uninstall log.",
     },
     fallbacks: {
       notText: "the command has unreadable characters",

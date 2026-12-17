@@ -45,6 +45,13 @@ export function UpdateBanner() {
           <progress />
         </div>
       );
+    case "waitingUninstall":
+      return (
+        <div className="app-banner" role="status">
+          <span className="banner-text">{t("update.waitingUninstall", { version: state.version })}</span>
+          <progress />
+        </div>
+      );
     case "installing":
       return (
         <div className="app-banner" role="status">

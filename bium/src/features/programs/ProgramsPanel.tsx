@@ -1,8 +1,22 @@
 // 설치된 프로그램 화면(v0.7 설계 6장, F-UNI-1). 목록은 레지스트리를 읽기만 해서 만든다.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { listen } from "@tauri-apps/api/event";
+import { isTauri } from "@tauri-apps/api/core";
 import { formatBytes, formatNumber } from "../../lib/format";
-import { listPrograms, prepareUninstall, type ProgramList, type ProgramRow } from "./api";
+import {
+  listPrograms,
+  prepareUninstall,
+  recheckUninstall,
+  runUninstall,
+  stopWaiting,
+  takeRecoveredCount,
+  type ProgramList,
+  type ProgramRow,
+  type RunError,
+  type UninstallEvent,
+  type UninstallPlan,
+} from "./api";
 import { UninstallDialog, blockText, viewText, type UninstallFlow } from "./UninstallDialog";
 
 /** `active`가 처음 true가 될 때 목록을 읽는다(앱 시작 때 레지스트리를 읽지 않게). */
@@ -14,6 +28,9 @@ export function ProgramsPanel({ active }: { active: boolean }) {
   const [failed, setFailed] = useState(false);
   const [query, setQuery] = useState("");
   const [flow, setFlow] = useState<UninstallFlow>({ phase: "idle" });
+  const [closeWarned, setCloseWarned] = useState(false);
+  // 실행하며 기록을 열 때 "중단됨"을 붙인 지난 작업 수(시작 알림이 그때 건너뛰었던 경우를 위해).
+  const [recovered, setRecovered] = useState(0);
   // 창을 닫으면 초점을 누른 버튼으로 돌려준다(설계 6장).
   const opener = useRef<HTMLElement | null>(null);
 
@@ -48,6 +65,15 @@ export function ProgramsPanel({ active }: { active: boolean }) {
 
   const total = list?.items.length ?? 0;
 
+  // 제거 중 창 닫기를 Rust가 한 번 멈추면 진행 창에 안내를 보인다(설계 6장).
+  useEffect(() => {
+    if (!isTauri()) return;
+    const unlisten = listen("uninstall-close-blocked", () => setCloseWarned(true));
+    return () => {
+      unlisten.then((stop) => stop()).catch(() => {});
+    };
+  }, []);
+
   async function startUninstall(row: ProgramRow, button: HTMLElement) {
     if (!list) return;
     opener.current = button;
@@ -60,8 +86,98 @@ export function ProgramsPanel({ active }: { active: boolean }) {
     }
   }
 
+  function onEvent(event: UninstallEvent) {
+    setFlow((current) => {
+      if (current.phase !== "starting" && current.phase !== "running") return current;
+      if (current.phase === "running" && current.job !== null && current.job !== event.job) return current;
+      switch (event.kind) {
+        case "started":
+          return { phase: "running", name: current.name, job: event.job, children: false, stopping: false };
+        case "childrenRunning":
+          return {
+            phase: "running",
+            name: current.name,
+            job: event.job,
+            children: true,
+            stopping: current.phase === "running" && current.stopping,
+          };
+        case "done":
+          return {
+            phase: "done",
+            name: current.name,
+            job: event.job,
+            outcome: event.outcome,
+            logFailed: event.logFailed,
+            rechecking: false,
+            recheckFailed: false,
+          };
+      }
+    });
+  }
+
+  async function run(plan: UninstallPlan) {
+    setCloseWarned(false);
+    setFlow({ phase: "starting", name: plan.name });
+    try {
+      const started = await runUninstall(plan.token, onEvent);
+      // 실행 알림이 응답보다 먼저 올 수 있다. 아직 시작 단계일 때만 바꾼다.
+      setFlow((current) =>
+        current.phase === "starting"
+          ? { phase: "running", name: current.name, job: started.job, children: false, stopping: false }
+          : current,
+      );
+    } catch (error) {
+      setFlow({ phase: "runError", name: plan.name, error: toRunError(error) });
+    }
+    void collectRecovered();
+  }
+
+  /** 기록을 연 명령이 붙인 "중단됨" 수를 가져와 안내에 더한다(그 명령이 실패했어도). */
+  async function collectRecovered() {
+    try {
+      const n = await takeRecoveredCount();
+      if (n > 0) setRecovered((total) => total + n);
+    } catch {
+      // 안내만 놓친다. 기록 파일에는 남아 있다.
+    }
+  }
+
+  async function stopWaitingForChildren() {
+    if (flow.phase !== "running" || flow.job === null) return;
+    const job = flow.job;
+    setFlow((current) => (current.phase === "running" ? { ...current, stopping: true } : current));
+    try {
+      await stopWaiting(job);
+    } catch {
+      setFlow((current) => (current.phase === "running" ? { ...current, stopping: false } : current));
+    }
+  }
+
+  async function recheck() {
+    if (flow.phase !== "done") return;
+    const job = flow.job;
+    setFlow((current) => (current.phase === "done" ? { ...current, rechecking: true, recheckFailed: false } : current));
+    try {
+      const outcome = await recheckUninstall(job);
+      setFlow((current) =>
+        current.phase === "done" && current.job === job ? { ...current, outcome, rechecking: false } : current,
+      );
+    } catch {
+      setFlow((current) =>
+        current.phase === "done" && current.job === job
+          ? { ...current, rechecking: false, recheckFailed: true }
+          : current,
+      );
+    }
+    void collectRecovered();
+  }
+
   function closeDialog() {
+    // 실행을 시도했으면 등록이 바뀌었을 수 있으므로 목록을 다시 읽는다.
+    const ran = flow.phase === "done" || flow.phase === "runError";
     setFlow({ phase: "idle" });
+    setCloseWarned(false);
+    if (ran) void load();
     const target = opener.current;
     opener.current = null;
     // 목록을 다시 불러와 버튼이 없어졌으면 초점을 옮기지 않는다.
@@ -69,8 +185,9 @@ export function ProgramsPanel({ active }: { active: boolean }) {
   }
 
   function reloadFromDialog() {
+    const ran = flow.phase === "done" || flow.phase === "runError";
     closeDialog();
-    void load();
+    if (!ran) void load();
   }
 
   return (
@@ -116,6 +233,11 @@ export function ProgramsPanel({ active }: { active: boolean }) {
             ]
               .filter(Boolean)
               .join(" ")}
+          </p>
+        )}
+        {recovered > 0 && (
+          <p className="notice programs-notice" role="alert">
+            {t("programs.log.recovered", { n: formatNumber(recovered, locale) })}
           </p>
         )}
         {list?.elevated && (
@@ -185,9 +307,25 @@ export function ProgramsPanel({ active }: { active: boolean }) {
           </div>
         )}
       </section>
-      <UninstallDialog flow={flow} onClose={closeDialog} onReload={reloadFromDialog} />
+      <UninstallDialog
+        flow={flow}
+        closeWarned={closeWarned}
+        onClose={closeDialog}
+        onReload={reloadFromDialog}
+        onRun={(plan) => void run(plan)}
+        onStopWaiting={() => void stopWaitingForChildren()}
+        onRecheck={() => void recheck()}
+      />
     </div>
   );
+}
+
+/** Rust `RunError`가 아닌 실패(명령 호출 자체의 실패 등)는 "failed"로 본다. */
+function toRunError(error: unknown): RunError {
+  const kind = (error as { kind?: unknown } | null)?.kind;
+  return kind === "stale" || kind === "busy" || kind === "journalBusy" || kind === "elevated" || kind === "failed"
+    ? { kind }
+    : { kind: "failed" };
 }
 
 /** YYYY-MM-DD를 지역 형식 날짜로. 달력 계산은 Rust가 이미 확인했다. */

@@ -68,12 +68,17 @@ pub fn run() {
             Ok(())
         })
         // 휴지통으로 옮기는 중에는 창 닫기를 막고 화면에 알린다(설계 8.1). 그래도 닫으려면 화면의 "지금 닫기".
+        // 제거 프로그램이 실행 중일 때는 처음 한 번만 멈추고 알린다(v0.7 설계 6장): 제거 프로그램은 계속 돌고 결과는
+        // 다음 시작 때 "확인 필요"로 남는다는 안내를 본 뒤, 화면의 "지금 닫기"나 닫기를 한 번 더 누르면 닫힌다.
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event
-                && window.state::<Arc<ScanService>>().hold_close()
-            {
-                api.prevent_close();
-                let _ = window.emit("delete-close-blocked", ());
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.state::<Arc<ScanService>>().hold_close() {
+                    api.prevent_close();
+                    let _ = window.emit("delete-close-blocked", ());
+                } else if window.state::<Arc<programs::ProgramService>>().hold_close() {
+                    api.prevent_close();
+                    let _ = window.emit("uninstall-close-blocked", ());
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -106,6 +111,14 @@ pub fn run() {
             commands::programs_list,
             commands::programs_prepare,
             commands::programs_open_settings,
+            commands::programs_run,
+            commands::programs_recheck,
+            commands::programs_stop_waiting,
+            commands::programs_log_status,
+            commands::programs_reserve_update,
+            commands::programs_release_update,
+            commands::programs_open_log,
+            commands::programs_take_recovered,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

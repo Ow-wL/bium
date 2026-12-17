@@ -4,6 +4,7 @@
 //! 앱은 `SystemProbe`를, 테스트는 가짜를 넘겨 판정 규칙을 레지스트리·파일 없이 시험한다.
 
 use super::command::{self, Fallback};
+use super::outcome::NotStartedReason;
 use super::{RawEntry, RawValues, View};
 use crate::delete::fileinfo::FileId;
 use serde::Serialize;
@@ -194,39 +195,63 @@ impl PlanView {
     }
 }
 
+/// 연 실행 파일의 정보를 확인한다: 폴더·재분석 지점이 아니고, 실제로 열린 경로가 명령의 경로와 같고, 이 PC의
+/// 고정 드라이브(NTFS)에 있다.
+fn exe_facts(
+    path: &Path,
+    facts: &crate::delete::fileinfo::FileFacts,
+    real: crate::delete::policy::RealDir,
+) -> Result<ExeFacts, Fallback> {
+    use crate::delete::policy::RealDir;
+    // FILE_ATTRIBUTE_REPARSE_POINT
+    const REPARSE_POINT: u32 = 0x400;
+    if facts.directory || facts.reparse_tag != 0 || facts.attributes & REPARSE_POINT != 0 {
+        return Err(Fallback::NotPlainFile);
+    }
+    match real {
+        RealDir::Found(real) => {
+            if crate::delete::path::same_path(&real, path) != Some(true) {
+                return Err(Fallback::PathMismatch);
+            }
+        }
+        RealDir::NotDrive => return Err(Fallback::PathMismatch),
+        RealDir::Missing => return Err(Fallback::FileMissing),
+        RealDir::Failed => return Err(Fallback::FileCheckFailed),
+    }
+    crate::delete::volume::check(path).map_err(|_| Fallback::NotLocalDrive)?;
+    Ok(ExeFacts {
+        id: facts.id,
+        size: facts.size,
+        last_write: facts.last_write,
+        change_time: facts.change_time,
+    })
+}
+
+/// 호출 직전 확인(설계 2.3-3). 실행 파일을 **읽기 공유만 허락해 열어 쥔 채** 계획 때와 같은지 본다. 이 핸들을 쥔
+/// 동안 다른 프로그램은 그 파일을 쓰거나 지우거나 이름을 바꿀 수 없고, 담긴 폴더의 이름도 바꿀 수 없다(이 PC에서
+/// 확인). 실행은 그대로 된다. 그래서 확인과 실행 사이에 파일을 바꿔치는 구간이 닫힌다. 실행한 뒤 놓는다.
+pub fn hold_exe(path: &Path, expected: &ExeFacts) -> Result<std::fs::File, NotStartedReason> {
+    use crate::delete::fileinfo;
+    let file = fileinfo::open_keep(path).map_err(|_| NotStartedReason::ExeCheckFailed)?;
+    let (facts, real) =
+        fileinfo::inspect_handle(&file).map_err(|_| NotStartedReason::ExeCheckFailed)?;
+    match exe_facts(path, &facts, real) {
+        Ok(facts) if facts == *expected => Ok(file),
+        _ => Err(NotStartedReason::ExeChanged),
+    }
+}
+
 /// 실제 운영체제에 묻는 `Probe`.
 pub struct SystemProbe;
 
 impl Probe for SystemProbe {
     fn exe_file(&self, path: &Path) -> Result<ExeFacts, Fallback> {
         use crate::delete::fileinfo::{self, OpenError};
-        use crate::delete::policy::RealDir;
-        // FILE_ATTRIBUTE_REPARSE_POINT
-        const REPARSE_POINT: u32 = 0x400;
         let (facts, real) = fileinfo::inspect(path).map_err(|err| match err {
             OpenError::Missing => Fallback::FileMissing,
             OpenError::Failed(_) => Fallback::FileCheckFailed,
         })?;
-        if facts.directory || facts.reparse_tag != 0 || facts.attributes & REPARSE_POINT != 0 {
-            return Err(Fallback::NotPlainFile);
-        }
-        match real {
-            RealDir::Found(real) => {
-                if crate::delete::path::same_path(&real, path) != Some(true) {
-                    return Err(Fallback::PathMismatch);
-                }
-            }
-            RealDir::NotDrive => return Err(Fallback::PathMismatch),
-            RealDir::Missing => return Err(Fallback::FileMissing),
-            RealDir::Failed => return Err(Fallback::FileCheckFailed),
-        }
-        crate::delete::volume::check(path).map_err(|_| Fallback::NotLocalDrive)?;
-        Ok(ExeFacts {
-            id: facts.id,
-            size: facts.size,
-            last_write: facts.last_write,
-            change_time: facts.change_time,
-        })
+        exe_facts(path, &facts, real)
     }
 
     fn msi_contexts(&self, product_code: &str) -> Result<Vec<MsiContext>, ()> {

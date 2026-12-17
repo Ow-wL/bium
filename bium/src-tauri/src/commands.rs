@@ -3,6 +3,8 @@
 //! 이 명령들은 `async`가 아니어서 메인 스레드에서 실행된다. 그래서 오래 걸리는 일은 하지 않고,
 //! 스캔은 전용 스레드를 만들어 넘긴 뒤 바로 돌아온다.
 
+use crate::programs::job::{self, LogStatus as UninstallLogStatus, RunError, UninstallEvent};
+use crate::programs::outcome::Outcome;
 use crate::programs::{self, Prepared, ProgramError, ProgramList, ProgramService};
 use crate::scan::NodeId;
 use crate::scan::duplicates::{DupFilePage, DupGroupPage, MinSize};
@@ -477,4 +479,130 @@ pub async fn programs_open_settings() -> Result<(), ProgramError> {
         .await
         .map_err(|_| ProgramError::Failed)?
         .map_err(|_| ProgramError::Failed)
+}
+
+/// 제거 실행을 시작했다. 결과는 채널의 `done`으로 온다.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunStarted {
+    job: String,
+}
+
+/// 확인 창에서 고른 제거 프로그램을 실행한다(v0.7 설계 2.3). 화면은 일회용 토큰만 보낸다. Rust가 보관한 계획을
+/// 꺼내 키를 다시 읽고 계획을 다시 만들어 같은지 확인하고, `intent`를 디스크에 쓴 뒤에만 전용 스레드에서 실행한다.
+/// 진행·결과는 `on_event` 채널로 온다.
+#[tauri::command]
+pub async fn programs_run(
+    token: String,
+    on_event: Channel<UninstallEvent>,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    service: State<'_, Arc<ProgramService>>,
+) -> Result<RunStarted, RunError> {
+    let dir = app_dir(&app).ok_or(RunError::Failed)?;
+    let service = Arc::clone(service.inner());
+    let label = window.label().to_string();
+    // 표(Ticket)가 슬롯을 쥔다. 아래 어느 길로 끝나든 표가 버려지면 슬롯이 풀린다.
+    let (ticket, journal) = tauri::async_runtime::spawn_blocking(move || {
+        let ticket = job::begin(&service, &token, &label, programs::plan::is_elevated())?;
+        let journal = job::prepare(
+            &ticket,
+            &dir,
+            &programs::plan::SystemProbe,
+            programs::self_dir().as_deref(),
+            &service.sources(),
+        )?;
+        Ok::<_, RunError>((ticket, journal))
+    })
+    .await
+    .map_err(|_| RunError::Failed)??;
+    let id = ticket.job.clone();
+    // 셸 실행은 STA COM 스레드를 권하므로 전용 스레드에서 한다. 기다리는 동안 이 스레드만 쓴다.
+    std::thread::Builder::new()
+        .name("bium-uninstall".into())
+        .spawn(move || {
+            job::run(ticket, journal, &programs::plan::SystemProbe, |event| {
+                let _ = on_event.send(event);
+            });
+        })
+        .map_err(|_| RunError::Failed)?;
+    Ok(RunStarted { job: id })
+}
+
+/// 마지막 작업의 등록을 다시 보고 판정을 갱신한다(설계 3.2). 기록에 `observed`를 한 줄 더 쓴다.
+#[tauri::command]
+pub async fn programs_recheck(
+    job_id: String,
+    app: AppHandle,
+    service: State<'_, Arc<ProgramService>>,
+) -> Result<Outcome, RunError> {
+    let dir = app_dir(&app).ok_or(RunError::Failed)?;
+    let service = Arc::clone(service.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        job::recheck(
+            &service,
+            &job_id,
+            &dir,
+            &programs::plan::SystemProbe,
+            &service.sources(),
+        )
+    })
+    .await
+    .map_err(|_| RunError::Failed)?
+}
+
+/// 제거 프로그램이 띄운 프로세스를 더 기다리지 않고 확인한다. 제거 프로그램은 끝내지 않는다.
+#[tauri::command]
+pub fn programs_stop_waiting(job_id: String, service: State<'_, Arc<ProgramService>>) -> bool {
+    job::stop_waiting(&service, &job_id)
+}
+
+/// 앱 시작 때 제거 기록을 열어 지난 제거 중 앱이 꺼졌던 작업에 "중단됨"을 붙인다(설계 4장).
+#[tauri::command]
+pub async fn programs_log_status(
+    app: AppHandle,
+    service: State<'_, Arc<ProgramService>>,
+) -> Result<UninstallLogStatus, ()> {
+    let Some(dir) = app_dir(&app) else {
+        return Ok(UninstallLogStatus::Failed);
+    };
+    let service = Arc::clone(service.inner());
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        job::log_status(&service, &dir, &programs::registry::production_sources())
+    })
+    .await
+    .unwrap_or(UninstallLogStatus::Failed))
+}
+
+/// 실행·다시 확인이 기록을 열며 "중단됨"을 붙였지만 아직 알리지 않은 수를 가져간다(그 명령이 실패했어도).
+#[tauri::command]
+pub fn programs_take_recovered(service: State<'_, Arc<ProgramService>>) -> usize {
+    service.take_recovered()
+}
+
+/// 업데이트 설치 전에 제거 슬롯을 잡는다(설계 U7). 제거 중이면 `false`: 화면은 끝날 때까지 기다린다.
+#[tauri::command]
+pub fn programs_reserve_update(service: State<'_, Arc<ProgramService>>) -> bool {
+    service.reserve_update()
+}
+
+/// 업데이트 설치가 실패했을 때 잡은 슬롯을 놓는다.
+#[tauri::command]
+pub fn programs_release_update(service: State<'_, Arc<ProgramService>>) {
+    service.release_update();
+}
+
+/// 제거 기록 파일을 탐색기에서 보여 준다. 경로는 여기서 정한다.
+#[tauri::command]
+pub async fn programs_open_log(app: AppHandle) -> Result<(), RevealError> {
+    let dir = app_dir(&app).ok_or(RevealError::Failed)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = dir.join(programs::journal::LOG_FILE);
+        if !file.try_exists().unwrap_or(false) {
+            return Err(RevealError::NotFound);
+        }
+        tauri_plugin_opener::reveal_item_in_dir(&file).map_err(|_| RevealError::Failed)
+    })
+    .await
+    .map_err(|_| RevealError::Failed)?
 }

@@ -253,6 +253,34 @@ mod tests {
         );
     }
 
+    /// 다른 프로그램을 실행하는 API는 제거 실행 모듈(`programs/launch.rs`)에만 있다(v0.7 설계 U6).
+    /// 셸 열기(`ShellExecuteW`)는 고정된 동사·주소로 폴더나 설정 화면을 여는 `scan/system_paths.rs`에만 있다.
+    #[test]
+    fn process_launch_api_is_called_only_from_the_launch_module() {
+        const LAUNCH: [&str; 6] = [
+            "CreateProcess",
+            "ShellExecuteEx",
+            "ShellExecuteW",
+            "WinExec",
+            "process::Command",
+            "Command::new",
+        ];
+        let (found, files) = scan_product_code(&LAUNCH);
+        assert!(files >= 30, "검사한 파일 {files}개");
+        for (path, word) in &found {
+            let name = path.file_name().unwrap();
+            let allowed = (name == "launch.rs" && path.parent().unwrap().ends_with("programs"))
+                || (name == "system_paths.rs" && *word == "ShellExecuteW");
+            assert!(allowed, "{word}가 {}에 있다", path.display());
+        }
+        for word in ["CreateProcess", "ShellExecuteEx", "ShellExecuteW"] {
+            assert!(
+                found.iter().any(|(_, w)| *w == word),
+                "검사가 실제로 찾는지: {word}"
+            );
+        }
+    }
+
     #[test]
     fn product_code_boundary_works_with_crlf() {
         let lf = "fn a() {}\n#[cfg(test)]\nfn helper() {}\nfn b() {}\n#[cfg(test)]\nmod tests {\n    remove_file\n}\n";

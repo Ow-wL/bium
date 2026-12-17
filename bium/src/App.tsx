@@ -7,6 +7,7 @@ import { ScanPanel } from "./features/scan/ScanPanel";
 import { UpdateBanner } from "./features/update/UpdateBanner";
 import { DeleteLogNotice } from "./features/delete/DeleteLogNotice";
 import { ProgramsPanel } from "./features/programs/ProgramsPanel";
+import { UninstallLogNotice } from "./features/programs/UninstallLogNotice";
 import logoUrl from "./assets/logo.svg";
 import "./App.css";
 
@@ -45,6 +46,7 @@ function App() {
       </header>
       <UpdateBanner />
       <DeleteLogNotice />
+      <UninstallLogNotice />
       <SettingsSaveNotice />
 
       <main className="app-main">

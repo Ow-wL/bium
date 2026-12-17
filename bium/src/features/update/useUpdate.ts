@@ -7,6 +7,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { check, type DownloadEvent, type Update } from "@tauri-apps/plugin-updater";
 import { flushSettings } from "../../settings/api";
 import { getScanStatus } from "../scan/api";
+import { releaseUpdateSlot, reserveUpdateSlot } from "../programs/api";
 
 const CHECK_TIMEOUT_MS = 30_000;
 // 설치 파일은 수 MB다. 느린 연결도 기다리되 끝없이 멈춰 있지는 않게 한다.
@@ -22,6 +23,7 @@ export type UpdateState =
   | { phase: "downloading"; version: string; downloaded: number; total: number | null }
   /** 다 받았지만 휴지통으로 옮기는 중이라 끝나기를 기다린다(설치하면 앱이 바로 닫히므로). */
   | { phase: "waitingDelete"; version: string }
+  | { phase: "waitingUninstall"; version: string }
   /** 다 받았다. 설치 파일을 실행한다. 곧 앱이 닫힌다. */
   | { phase: "installing"; version: string }
   | { phase: "failed"; version: string };
@@ -62,6 +64,7 @@ export function useUpdate() {
     if (!update || busyRef.current) return;
     busyRef.current = true;
     const version = update.version;
+    let reserved = false;
     try {
       // 설치하면 앱이 바로 닫히므로, 스캔 중이면 시작하지 않는다(결과를 잃지 않게).
       const status = await getScanStatus();
@@ -94,6 +97,15 @@ export function useUpdate() {
           await new Promise((resolve) => setTimeout(resolve, DELETE_POLL_MS));
         }
       }
+      // 제거 프로그램이 실행 중이면 끝날 때까지 기다린다(v0.7 설계 U7). 슬롯을 잡은 뒤에는 새 제거를 시작할 수 없다.
+      // 설치하다 실패하면 아래 catch에서 놓는다.
+      if (!(await reserveUpdateSlot())) {
+        setState({ phase: "waitingUninstall", version });
+        while (!(await reserveUpdateSlot())) {
+          await new Promise((resolve) => setTimeout(resolve, DELETE_POLL_MS));
+        }
+      }
+      reserved = true;
       setState({ phase: "installing", version });
       // 방금 바꾼 테마·언어 저장이 끝난 뒤에 닫히게 한다.
       await flushSettings();
@@ -102,6 +114,7 @@ export function useUpdate() {
     } catch (err) {
       // 다운로드 실패, 시간 초과, 서명 불일치, 설치 파일 실행 실패가 여기로 온다.
       console.error("업데이트하지 못했습니다.", err);
+      if (reserved) void releaseUpdateSlot().catch(() => {});
       setState({ phase: "failed", version });
     } finally {
       busyRef.current = false;

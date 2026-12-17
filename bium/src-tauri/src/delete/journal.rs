@@ -26,9 +26,9 @@ pub const LOCK_FILE: &str = "deletions.lock";
 /// 현재 기록이 이보다 크면 실행을 시작할 때 회전을 시도한다.
 pub const ROTATE_AT: u64 = 5 * 1024 * 1024;
 
-const ERROR_SHARING_VIOLATION: i32 = 32;
-const FILE_SHARE_READ: u32 = 0x1;
-const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+pub(crate) const ERROR_SHARING_VIOLATION: i32 = 32;
+pub(crate) const FILE_SHARE_READ: u32 = 0x1;
+pub(crate) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 #[derive(Debug)]
 pub enum OpenError {
@@ -347,7 +347,7 @@ impl Journal {
 }
 
 /// 마지막 줄이 끊겨 있으면, 남길 길이(마지막 줄바꿈까지). 온전하면 `None`.
-fn complete_len(bytes: &[u8]) -> Option<u64> {
+pub(crate) fn complete_len(bytes: &[u8]) -> Option<u64> {
     match bytes.last() {
         None | Some(b'\n') => None,
         Some(_) => Some(
@@ -439,7 +439,7 @@ impl Scan {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -450,11 +450,11 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// `볼륨 일련번호-파일 ID`(16진수).
-fn file_id_text(id: FileId) -> String {
+pub(crate) fn file_id_text(id: FileId) -> String {
     format!("{:016x}-{}", id.volume, hex(&id.id))
 }
 
-mod imp {
+pub(crate) mod imp {
     use std::fs::File;
     use std::io;
     use std::os::windows::io::AsRawHandle;

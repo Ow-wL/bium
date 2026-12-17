@@ -5,18 +5,23 @@
 //! 화면은 목록 세대 번호와 순번 ID만 받는다(경로·명령 문자열을 화면에서 받지 않는다).
 
 pub mod command;
+pub mod job;
+pub mod journal;
+pub mod launch;
+pub mod outcome;
 pub mod plan;
 pub mod registry;
 
 use command::Fallback;
 use plan::{Plan, PlanView, Probe};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 
 /// 등록 뷰(설계 2.1). 화면 표시는 "시스템 전체(64비트 등록)" 등이고, 앱 바이너리의 아키텍처를 뜻하지 않는다.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum View {
     Hklm64,
@@ -317,10 +322,34 @@ struct Pending {
     plan: Plan,
 }
 
+/// 실행 슬롯을 쥔 것.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum Slot {
+    #[default]
+    Free,
+    /// 이 ID의 제거 작업이 실행 중이다.
+    Job(String),
+    /// 이 ID의 작업을 다시 확인하는 중이다(짧다. 창 닫기 안내 대상이 아니다).
+    Recheck(String),
+    /// 업데이트를 설치하려고 잡았다(설치하면 앱이 곧바로 끝난다).
+    Update,
+}
+
 /// 프로그램 목록 관리자. 명령들이 함께 쓴다.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ProgramService {
     listing: Mutex<Listing>,
+    /// 실행 슬롯(설계 U7). 한 번에 작업 하나만, 업데이트 설치와도 겹치지 않는다.
+    slot: Mutex<Slot>,
+    /// 켜면 실행 중인 작업이 자식 프로세스를 더 기다리지 않는다(제거 프로그램은 끝내지 않는다).
+    stop: AtomicBool,
+    /// "다시 확인"할 수 있는 마지막 작업.
+    last: Mutex<Option<job::LastJob>>,
+    /// 이번 작업 동안 창 닫기 안내를 이미 보였는지.
+    close_warned: AtomicBool,
+    /// 기록을 열며 "중단됨"을 붙였지만 아직 화면에 알리지 않은 지난 작업 수. 어느 명령이 기록을 열었든
+    /// (그 명령이 뒤에서 실패했어도) 여기 모아 두고 화면이 가져간다.
+    unreported: std::sync::atomic::AtomicUsize,
 }
 
 impl ProgramService {
@@ -409,9 +438,69 @@ impl ProgramService {
         Ok(Prepared::Plan(view))
     }
 
+    /// 제거 프로그램이 실행 중인지(창 닫기 알림·업데이트 설치 대기에 쓴다).
+    pub fn is_running(&self) -> bool {
+        matches!(
+            *self.slot.lock().unwrap_or_else(|e| e.into_inner()),
+            Slot::Job(_)
+        )
+    }
+
+    /// 창 닫기 요청을 이번에 멈출지(설계 6장). 제거 중 **처음 한 번만** 멈추고 화면에 안내한다. 닫기를 다시 누르면
+    /// 닫힌다: 제거 프로그램은 비움과 따로 계속 돌기 때문에 막을 이유가 없고, 화면이 안내를 못 그려도 앱을 닫을 수 있다.
+    pub fn hold_close(&self) -> bool {
+        self.is_running()
+            && !self
+                .close_warned
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// 업데이트 설치 전에 슬롯을 잡는다. 제거 작업이 실행 중이면 `false`(설치를 미룬다).
+    /// 잡은 뒤에는 새 제거를 시작할 수 없다.
+    pub fn reserve_update(&self) -> bool {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        match *slot {
+            Slot::Job(_) | Slot::Recheck(_) => false,
+            Slot::Free | Slot::Update => {
+                *slot = Slot::Update;
+                true
+            }
+        }
+    }
+
+    /// 기록을 열며 "중단됨"을 붙인 수를 더한다.
+    pub fn add_recovered(&self, n: usize) {
+        self.unreported
+            .fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 아직 알리지 않은 "중단됨" 수를 가져가고 0으로 만든다.
+    pub fn take_recovered(&self) -> usize {
+        self.unreported.swap(0, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// 업데이트 설치가 실패했을 때 잡은 슬롯을 놓는다.
+    pub fn release_update(&self) {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if *slot == Slot::Update {
+            *slot = Slot::Free;
+        }
+    }
+
+    /// 지금 목록을 읽은 곳(중단된 작업의 등록을 다시 볼 때 쓴다).
+    pub fn sources(&self) -> Vec<registry::Source> {
+        let listing = self.listing.lock().unwrap_or_else(|e| e.into_inner());
+        listing.sources.clone()
+    }
+
+    /// 그 뷰를 읽은 곳.
+    fn source(&self, view: View) -> Option<registry::Source> {
+        let listing = self.listing.lock().unwrap_or_else(|e| e.into_inner());
+        listing.sources.iter().find(|s| s.view == view).cloned()
+    }
+
     /// 보관한 계획을 한 번만 꺼낸다(설계 2.3). 토큰·창·목록 세대가 모두 맞아야 하고, 맞으면 비운다.
     /// 틀린 토큰으로는 보관한 계획을 건드리지 않는다.
-    #[cfg_attr(not(test), allow(dead_code))] // ③(실행)에서 쓴다.
     pub fn take_plan(&self, token: &str, window: &str) -> Option<Plan> {
         let mut listing = self.listing.lock().unwrap_or_else(|e| e.into_inner());
         let generation = listing.generation;
