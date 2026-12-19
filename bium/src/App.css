@@ -1801,6 +1801,29 @@ progress::-webkit-progress-value {
   grid-template-columns: minmax(0, 1fr) minmax(0, 180px) 100px 80px 140px 64px;
 }
 
+/* 프로그램 화면의 보기 전환(v0.8): 설치된 프로그램 | 제거 기록 */
+.programs-tabs {
+  margin-bottom: var(--space-3);
+}
+
+/* 카드의 display가 hidden 속성을 이기지 않게. */
+.programs-view [role="tabpanel"][hidden] {
+  display: none;
+}
+
+.history-refresh {
+  margin-left: auto;
+}
+
+.history-table .rec-row {
+  grid-template-columns: 170px minmax(0, 1fr) 140px 130px minmax(0, 200px);
+}
+
+/* 기록 표는 숫자 칸이 없어 머리글도 모두 왼쪽 정렬. */
+.history-table .rec-row-head > span {
+  text-align: left;
+}
+
 .programs-action {
   display: flex;
   justify-content: flex-end;

@@ -18,6 +18,10 @@ import {
   type UninstallPlan,
 } from "./api";
 import { UninstallDialog, blockText, viewText, type UninstallFlow } from "./UninstallDialog";
+import { UninstallHistory } from "./UninstallHistory";
+
+type ProgramsTab = "installed" | "history";
+const PROGRAMS_TABS: ProgramsTab[] = ["installed", "history"];
 
 /** `active`가 처음 true가 될 때 목록을 읽는다(앱 시작 때 레지스트리를 읽지 않게). */
 export function ProgramsPanel({ active }: { active: boolean }) {
@@ -27,6 +31,7 @@ export function ProgramsPanel({ active }: { active: boolean }) {
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [query, setQuery] = useState("");
+  const [tab, setTab] = useState<ProgramsTab>("installed");
   const [flow, setFlow] = useState<UninstallFlow>({ phase: "idle" });
   const [closeWarned, setCloseWarned] = useState(false);
   // 실행하며 기록을 열 때 "중단됨"을 붙인 지난 작업 수(시작 알림이 그때 건너뛰었던 경우를 위해).
@@ -47,10 +52,10 @@ export function ProgramsPanel({ active }: { active: boolean }) {
   }, []);
 
   useEffect(() => {
-    if (active && list === null && !loading && !failed) {
+    if (active && tab === "installed" && list === null && !loading && !failed) {
       void load();
     }
-  }, [active, list, loading, failed, load]);
+  }, [active, tab, list, loading, failed, load]);
 
   const rows = useMemo(() => {
     const items = list?.items ?? [];
@@ -192,7 +197,25 @@ export function ProgramsPanel({ active }: { active: boolean }) {
 
   return (
     <div className="programs-view">
-      <section className="card rec-card" aria-labelledby="programs-title" aria-busy={loading}>
+      <ProgramsTabs tab={tab} onChange={setTab} />
+      <div
+        id="programs-panel-history"
+        role="tabpanel"
+        aria-labelledby="programs-tab-history"
+        tabIndex={0}
+        hidden={tab !== "history"}
+      >
+        <UninstallHistory active={active && tab === "history"} />
+      </div>
+      <section
+        className="card rec-card"
+        id="programs-panel-installed"
+        role="tabpanel"
+        aria-labelledby="programs-tab-installed"
+        tabIndex={0}
+        aria-busy={loading}
+        hidden={tab !== "installed"}
+      >
         <div className="rec-head">
           <h2 id="programs-title" className="programs-title">
             {t("programs.title")}
@@ -316,6 +339,43 @@ export function ProgramsPanel({ active }: { active: boolean }) {
         onStopWaiting={() => void stopWaitingForChildren()}
         onRecheck={() => void recheck()}
       />
+    </div>
+  );
+}
+
+/** 프로그램 화면의 두 보기: 설치된 프로그램 | 제거 기록(v0.8 설계 7장). 좌우 화살표로 옮긴다. */
+function ProgramsTabs({ tab, onChange }: { tab: ProgramsTab; onChange: (tab: ProgramsTab) => void }) {
+  const { t } = useTranslation();
+  const refs = useRef<Record<ProgramsTab, HTMLButtonElement | null>>({ installed: null, history: null });
+
+  function onKeyDown(event: React.KeyboardEvent) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const next = tab === "installed" ? "history" : "installed";
+    onChange(next);
+    refs.current[next]?.focus();
+  }
+
+  return (
+    <div className="result-tabs programs-tabs" role="tablist" aria-label={t("programs.tabs.label")} onKeyDown={onKeyDown}>
+      {PROGRAMS_TABS.map((id) => (
+        <button
+          key={id}
+          ref={(el) => {
+            refs.current[id] = el;
+          }}
+          id={`programs-tab-${id}`}
+          type="button"
+          role="tab"
+          aria-selected={tab === id}
+          aria-controls={`programs-panel-${id}`}
+          tabIndex={tab === id ? 0 : -1}
+          className={tab === id ? "is-active" : undefined}
+          onClick={() => onChange(id)}
+        >
+          {t(`programs.tabs.${id}`)}
+        </button>
+      ))}
     </div>
   );
 }

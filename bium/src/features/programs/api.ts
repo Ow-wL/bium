@@ -194,3 +194,36 @@ export function reserveUpdateSlot(): Promise<boolean> {
 export function releaseUpdateSlot(): Promise<void> {
   return invoke<void>("programs_release_update");
 }
+
+/** 제거 기록에서 잔여물을 찾을 수 있는지(v0.8 설계 R1·R10). */
+export type Eligibility =
+  | { kind: "ready"; removedTime: number }
+  | { kind: "notRemoved" }
+  | { kind: "interrupted" }
+  | { kind: "notStarted" }
+  | { kind: "noVerdict" }
+  | { kind: "otherUser" }
+  | { kind: "badRecord" };
+
+export interface HistoryJob {
+  jobId: string;
+  name: string | null;
+  publisher: string | null;
+  view: ProgramView | null;
+  /** 제거를 시작한 시각(밀리초). */
+  time: number | null;
+  /** 마지막 판정 또는 "interrupted". */
+  verdict: string | null;
+  eligibility: Eligibility;
+}
+
+export interface UninstallHistory {
+  status: "ok" | "missing" | "unreadable";
+  /** 최근 작업이 먼저. */
+  jobs: HistoryJob[];
+}
+
+/** 제거 기록을 읽는다. Rust는 기록을 읽기만 한다(파일을 만들거나 고치지 않는다). */
+export function getUninstallHistory(): Promise<UninstallHistory> {
+  return invoke<UninstallHistory>("residue_jobs");
+}

@@ -592,6 +592,19 @@ pub fn programs_release_update(service: State<'_, Arc<ProgramService>>) {
     service.release_update();
 }
 
+/// 제거 기록(v0.8 설계 R1·R2): 작업마다 잔여물을 찾을 수 있는지와 함께 돌려준다. 기록을 읽기만 한다
+/// (폴더·잠금 파일을 만들지 않고, 끊긴 꼬리를 고치지 않는다).
+#[tauri::command]
+pub async fn residue_jobs(app: AppHandle) -> Result<programs::history::History, ()> {
+    let dir = app_dir(&app).ok_or(())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let sid = crate::delete::sync::current_sid();
+        programs::history::read(&dir, sid.as_deref())
+    })
+    .await
+    .map_err(|_| ())
+}
+
 /// 제거 기록 파일을 탐색기에서 보여 준다. 경로는 여기서 정한다.
 #[tauri::command]
 pub async fn programs_open_log(app: AppHandle) -> Result<(), RevealError> {

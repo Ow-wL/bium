@@ -119,6 +119,7 @@ pub fn run() {
             commands::programs_release_update,
             commands::programs_open_log,
             commands::programs_take_recovered,
+            commands::residue_jobs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

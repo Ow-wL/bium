@@ -5,6 +5,7 @@
 //! 화면은 목록 세대 번호와 순번 ID만 받는다(경로·명령 문자열을 화면에서 받지 않는다).
 
 pub mod command;
+pub mod history;
 pub mod job;
 pub mod journal;
 pub mod launch;
